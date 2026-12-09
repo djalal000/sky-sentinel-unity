@@ -14,6 +14,7 @@ namespace SkySentinel.EditorTools
     public class BuildSetup : IPreprocessBuildWithReport
     {
         public const string ScenePath = "Assets/Scenes/Main.unity";
+        public const string IconPath = "Assets/Art/Icon.png";
         static BuildSetup() { EditorApplication.delayCall += Apply; }
 
         public int callbackOrder => 0;
@@ -34,7 +35,11 @@ namespace SkySentinel.EditorTools
             PlayerSettings.allowedAutorotateToPortrait = false;
             PlayerSettings.allowedAutorotateToPortraitUpsideDown = false;
             PlayerSettings.runInBackground = false;
-            PlayerSettings.SplashScreen.backgroundColor = new Color(0.05f, 0.06f, 0.07f);
+            PlayerSettings.SplashScreen.backgroundColor = new Color(0.02f, 0.02f, 0.03f);
+
+            // app icon from the game logo
+            var icon = AssetDatabase.LoadAssetAtPath<Texture2D>(IconPath);
+            if (icon != null) PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Any);
 
             var scenes = EditorBuildSettings.scenes;
             if (scenes.Length == 0 || scenes[0].path != ScenePath)

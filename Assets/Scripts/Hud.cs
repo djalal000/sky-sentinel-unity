@@ -17,6 +17,7 @@ namespace SkySentinel
         string banner, bannerSub; float bannerT;
         int comboShow; float comboT;
         float hurtFlash, fade;
+        float intro = 3.4f; Texture2D logo;
         const float TouchSensitivity = 1.35f;
         Game G => Game.I;
 
@@ -36,6 +37,7 @@ namespace SkySentinel
             Ui.PollInput();
             float dt = Time.unscaledDeltaTime;
             if (fade > 0) fade -= dt * 3.3f;
+            if (intro > 0) intro -= dt;
             if (hurtFlash > 0) hurtFlash -= dt * 1.5f;
             if (messageT > 0) messageT -= dt;
             if (bannerT > 0) bannerT -= dt;
@@ -93,6 +95,7 @@ namespace SkySentinel
             if (G == null || G.ship == null) return;
             Ui.BeginFrame();
             bool repaint = Event.current.type == EventType.Repaint;
+            if (intro > 0.6f && G.state == GameState.Menu) { DrawIntro(); if (repaint) Ui.EndFrame(); return; }
             switch (G.state)
             {
                 case GameState.Menu: DrawMenu(); break;
@@ -101,7 +104,33 @@ namespace SkySentinel
                 case GameState.End: DrawHud(false); DrawEnd(); break;
             }
             if (fade > 0) Ui.FillPx(new Rect(0, 0, Screen.width, Screen.height), new Color(0, 0, 0, Mathf.Clamp01(fade)));
+            if (intro > 0) DrawIntro();
             if (repaint) Ui.EndFrame();
+        }
+
+        /// <summary>Opening splash with the game logo; fades into the home screen, tap to skip.</summary>
+        void DrawIntro()
+        {
+            if (logo == null) logo = Resources.Load<Texture2D>("Art/Logo");
+            float a = Mathf.Clamp01(intro / 0.6f);
+            Ui.FillPx(new Rect(0, 0, Screen.width, Screen.height), new Color(0.02f, 0.02f, 0.03f, a));
+            if (logo != null)
+            {
+                // fit the square logo to the full screen height, slowly zooming in
+                float grow = 1f + (3.4f - Mathf.Max(intro, 0)) * 0.015f;
+                float sz = Screen.height * grow;
+                var r = new Rect(Screen.width * 0.5f - sz * 0.5f, Screen.height * 0.5f - sz * 0.5f, sz, sz);
+                var o = GUI.color; GUI.color = new Color(1, 1, 1, a); GUI.DrawTexture(r, logo, ScaleMode.StretchToFill); GUI.color = o;
+                // soft dark edges so the square image blends into the black sides
+                Ui.FillPx(new Rect(0, 0, r.x, Screen.height), new Color(0.02f, 0.02f, 0.03f, a));
+                Ui.FillPx(new Rect(r.xMax, 0, Screen.width - r.xMax, Screen.height), new Color(0.02f, 0.02f, 0.03f, a));
+            }
+            if (intro > 0.6f)
+            {
+                float blink = 0.45f + 0.45f * Mathf.Sin(Time.unscaledTime * 4f);
+                Ui.Text(0, Ui.H - 44, Ui.W, 30, Ui.Sp("TAP TO CONTINUE", 3), 13, new Color(1, 1, 1, blink * a), TextAnchor.MiddleCenter);
+                if (Ui.Tap(-1000, -1000, Ui.W + 2000, Ui.H + 2000, "intro")) intro = 0.6f;
+            }
         }
 
         Color Hc(Color c) => G.ship.thermal ? new Color(0.92f, 1f, 0.92f, c.a) : c;
