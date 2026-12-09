@@ -14,6 +14,7 @@ namespace SkySentinel
         public Team team;
         public float hp = 100, maxHp = 100;
         public bool dead, vip, rpg;
+        public bool mounted, riding, noCount;   // vehicle gunner / motorcycle rider / not counted as a hostile
         public float deadT;
         public string label;
 
@@ -22,7 +23,8 @@ namespace SkySentinel
         Renderer[] rends;
         Color[] baseCols;
         float phase, aimBlend, crouchBlend, hitFlash, recoil;
-        const float Scale = 1.55f; // exaggerated so people read well from the gunship altitude
+        public const float Scale = 1.7f; // exaggerated so people read well from the gunship altitude
+        GameObject blob;
 
         // ai
         Vector3 dest;
@@ -43,6 +45,7 @@ namespace SkySentinel
             u.maxHp = u.hp = vip ? 160 : (team == Team.Friend ? 110 : (rpg ? 90 : 80));
             u.speed = Random.Range(3.0f, 4.2f);
             u.BuildRig();
+            u.blob = Mats.AddBlob(go.transform, 1.6f, 1.6f);
             u.fireT = Random.Range(1f, 3f);
             return u;
         }
@@ -145,7 +148,8 @@ namespace SkySentinel
 
         void Animate(float dt)
         {
-            float targetAim = (!moving && target != null && !dead) ? 1f : 0f;
+            if (blob) blob.SetActive(!mounted && !riding && !dead);
+            float targetAim = (!moving && target != null && !dead && !riding) ? 1f : 0f;
             aimBlend = Mathf.MoveTowards(aimBlend, targetAim, dt * 4f);
             crouchBlend = Mathf.MoveTowards(crouchBlend, (inCover && !moving) ? 1f : 0f, dt * 3f);
             recoil = Mathf.MoveTowards(recoil, 0, dt * 6f);
@@ -164,6 +168,16 @@ namespace SkySentinel
                 return;
             }
 
+            if (riding)
+            {
+                hips.localPosition = new Vector3(0, 0.95f, 0);
+                spine.localRotation = X(25f);
+                thighL.localRotation = X(-80f); thighR.localRotation = X(-80f);
+                kneeL.localRotation = X(80f); kneeR.localRotation = X(80f);
+                shL.localRotation = X(-70f); shR.localRotation = X(-70f);
+                elL.localRotation = X(-10f); elR.localRotation = X(-10f);
+                return;
+            }
             float run = moving ? 1f : 0f;
             phase += dt * (moving ? speed * 2.6f : 0f);
             float s = Mathf.Sin(phase);
@@ -196,11 +210,12 @@ namespace SkySentinel
         public void Damage(float d, Vector3 from, bool explosive)
         {
             if (dead) return;
+            if (team == Team.Friend) d *= Prog.Armor;
             hp -= d;
             hitFlash = 1f;
             Vector3 dir = transform.position - from; dir.y = 0; dir = dir.sqrMagnitude > 0.01f ? dir.normalized : Random.insideUnitSphere;
             Fx.I.Blood(transform.position, dir, hp <= 0 || explosive);
-            if (team == Team.Enemy && hp > 0 && panicT <= 0f) Panic(from);
+            if (team == Team.Enemy && hp > 0 && panicT <= 0f && !mounted && !riding) Panic(from);
             if (hp <= 0) Die(dir, explosive);
             else Game.I.OnUnitHurt(this);
         }
@@ -208,15 +223,35 @@ namespace SkySentinel
         void Die(Vector3 dir, bool explosive)
         {
             dead = true; moving = false; hp = 0;
+            if (mounted || riding)
+            {
+                // thrown off the vehicle
+                Vector3 wp = transform.position; wp.y = 0;
+                transform.SetParent(null, true);
+                transform.position = wp + dir * Random.Range(1.5f, 3f);
+                mounted = riding = false;
+            }
             transform.rotation = Quaternion.LookRotation(-dir); // fall away from the blast
             if (explosive) transform.position += dir * Random.Range(1f, 3f);
             ApplyColors(0);
             Game.I.OnUnitDied(this);
         }
 
+        public void Dismount(Vector3 attackSpot)
+        {
+            if (dead) return;
+            Vector3 wp = transform.position; wp.y = 0;
+            transform.SetParent(null, true);
+            transform.position = wp + transform.right * 1.2f;
+            Vector3 f = transform.forward; f.y = 0;
+            transform.rotation = Quaternion.LookRotation(f.sqrMagnitude > 0.01f ? f : Vector3.forward);
+            mounted = riding = false;
+            SetDestination(attackSpot);
+        }
+
         public void Panic(Vector3 from)
         {
-            if (dead || team != Team.Enemy) return;
+            if (dead || team != Team.Enemy || mounted || riding) return;
             panicT = Random.Range(2f, 3.5f);
             Vector3 away = transform.position - from; away.y = 0;
             if (away.sqrMagnitude < 0.1f) away = Random.insideUnitSphere;
@@ -242,7 +277,7 @@ namespace SkySentinel
         public void Tick(float dt)
         {
             Animate(dt);
-            if (dead) return;
+            if (dead || riding) return;
             if (panicT > 0) panicT -= dt;
 
             if (moving)
@@ -277,7 +312,7 @@ namespace SkySentinel
                 return;
             }
 
-            float range = team == Team.Friend ? 95f : (rpg ? 75f : 70f);
+            float range = team == Team.Friend ? 95f : mounted ? 110f : (rpg ? 75f : 70f);
             if (target == null || target.dead || Random.value < dt * 0.3f) target = FindTarget(range);
             if (target == null || moving || panicT > 0) return;
             Vector3 aim = target.transform.position - transform.position; aim.y = 0;
@@ -285,7 +320,7 @@ namespace SkySentinel
             fireT -= dt;
             if (fireT <= 0f)
             {
-                fireT = team == Team.Friend ? Random.Range(0.7f, 1.4f) : (rpg ? Random.Range(5f, 8f) : Random.Range(1.4f, 2.8f));
+                fireT = team == Team.Friend ? Random.Range(0.7f, 1.4f) : mounted ? Random.Range(0.5f, 0.9f) : (rpg ? Random.Range(5f, 8f) : Random.Range(1.4f, 2.8f));
                 Shoot();
             }
         }
@@ -302,6 +337,7 @@ namespace SkySentinel
                 return;
             }
             float hitChance = team == Team.Friend ? 0.42f : Mathf.Lerp(0.30f, 0.08f, dist / 70f);
+            if (mounted) hitChance = Mathf.Lerp(0.35f, 0.12f, dist / 110f);
             if (target.inCover) hitChance *= 0.6f;
             bool hit = Random.value < hitChance;
             Vector3 end = hit ? tp : tp + new Vector3(Random.Range(-2f, 2f), Random.Range(-0.8f, 0.5f), Random.Range(-2f, 2f));
@@ -310,7 +346,7 @@ namespace SkySentinel
                 Fx.I.Tracer(muzzle, end + Random.insideUnitSphere * 0.3f, 160f, team == Team.Friend ? new Color(0.6f, 1f, 0.5f) : new Color(1f, 0.55f, 0.35f));
             Fx.I.Muzzle(muzzle, 0.7f);
             Sfx.I.Play("enemy", team == Team.Friend ? 0.35f : 0.45f, team == Team.Friend ? 1.15f : 1f, Game.I.DistToView(muzzle));
-            if (hit) target.Damage(team == Team.Friend ? Random.Range(28f, 45f) : Random.Range(4f, 8f), transform.position, false);
+            if (hit) target.Damage(team == Team.Friend ? Random.Range(28f, 45f) : mounted ? Random.Range(6f, 10f) : Random.Range(4f, 8f), transform.position, false);
             else Fx.I.Impact(new Vector3(end.x, 0.05f, end.z), false);
         }
     }

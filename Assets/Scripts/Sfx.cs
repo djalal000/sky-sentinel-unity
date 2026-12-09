@@ -140,7 +140,40 @@ namespace SkySentinel
                 float e = Mathf.Exp(-(t - k * 0.45f) * (k == 3 ? 1.2f : 3f));
                 return (Mathf.Sin(2 * Mathf.PI * f * t) + 0.5f * Mathf.Sin(2 * Mathf.PI * f * 1.5f * t)) * e;
             });
+            // UI click
+            Clip("click", 0.06f, (t, u) => Mathf.Sin(2 * Mathf.PI * 1800f * t) * (1 - u) * 0.6f + N() * Mathf.Exp(-t * 300f) * 0.3f);
+            // reload: two mechanical clacks
+            Clip("reload", 0.6f, (t, u) => (N() * (Mathf.Exp(-t * 90f) + (t > 0.35f ? Mathf.Exp(-(t - 0.35f) * 90f) : 0f))) + Mathf.Sin(2 * Mathf.PI * 300f * t) * Mathf.Exp(-t * 30f) * 0.3f);
+            // grenade pin pull and throw whoosh
+            Clip("pin", 0.3f, (t, u) => Mathf.Sin(2 * Mathf.PI * (3000f - 1500f * u) * t) * Mathf.Exp(-t * 25f) * 0.5f + N() * Mathf.Exp(-t * 120f) * 0.6f);
+            lp = 0;
+            Clip("throw", 0.4f, (t, u) => { lp += 0.2f * (N() - lp); return lp * Mathf.Sin(Mathf.PI * u); });
+            // helicopter loop: blade slap at 20 Hz on a turbine whine (fits a 1 s loop exactly)
+            lp = 0;
+            Clip("heli", 1f, (t, u) =>
+            {
+                lp += 0.15f * (N() - lp);
+                float slap = Mathf.Pow(Mathf.Max(0f, Mathf.Sin(2 * Mathf.PI * 20f * t)), 6f);
+                return lp * (0.3f + slap * 1.6f) + Mathf.Sin(2 * Mathf.PI * 60f * t) * slap * 0.5f + Mathf.Sin(2 * Mathf.PI * 1600f * t) * 0.03f;
+            });
+            // drone loop: four buzzing motors slightly detuned
+            Clip("drone", 1f, (t, u) =>
+            {
+                float sum = 0;
+                float[] f = { 180f, 184f, 190f, 176f };
+                foreach (var fr in f) { float ph = (t * fr) % 1f; sum += (ph * 2f - 1f) * 0.25f; }
+                return sum * (0.8f + 0.2f * Mathf.Sin(2 * Mathf.PI * 4f * t));
+            });
             BuildMusic();
+        }
+
+        /// <summary>A looping 3D-less source the caller fades and destroys.</summary>
+        public AudioSource Loop(string name, float vol)
+        {
+            if (!clips.TryGetValue(name, out var clip)) return null;
+            var src = gameObject.AddComponent<AudioSource>();
+            src.clip = clip; src.loop = true; src.volume = vol; src.Play();
+            return src;
         }
 
         void MakeBoom(string name, float len, float cutoff, float decay)
@@ -198,7 +231,11 @@ namespace SkySentinel
             if (delay > 0.02f) src.PlayDelayed(delay); else src.Play();
         }
 
-        public void SetEngine(float v) { if (engine) engine.volume = v * 0.35f * Master; }
-        public void SetMusic(float v) { if (music) music.volume = v * 0.32f * Master; }
+        public bool Muted, MusicOff;
+        float musicLevel = 1f;
+        public void SetEngine(float v) { if (engine) engine.volume = Muted ? 0f : v * 0.35f * Master; }
+        public void SetMusic(float v) { musicLevel = v; ApplyMusic(); }
+        public void ApplyMusic() { if (music) music.volume = (Muted || MusicOff) ? 0f : musicLevel * 0.32f * Master * Prog.D.music / 0.8f; }
+        public void ApplySettings() { Master = Muted ? 0f : Prog.D.master; ApplyMusic(); }
     }
 }

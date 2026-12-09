@@ -54,6 +54,55 @@ namespace SkySentinel
             }
         }
 
+        static Material shadow, shadowSoft;
+        static Mesh blob;
+        /// <summary>Baked ground shadows (vertex alpha = darkness).</summary>
+        public static Material Shadow
+        {
+            get
+            {
+                if (!shadow) shadow = new Material(Find("SkySentinel/Particle")) { mainTexture = White, name = "SS_Shadow", renderQueue = 2440 };
+                return shadow;
+            }
+        }
+        public static Material ShadowSoft
+        {
+            get
+            {
+                if (!shadowSoft) shadowSoft = new Material(Find("SkySentinel/Particle")) { mainTexture = Soft, name = "SS_ShadowSoft", renderQueue = 2445 };
+                return shadowSoft;
+            }
+        }
+        /// <summary>Soft blob shadow quad (1x1, flat, centered) for units and vehicles.</summary>
+        public static Mesh Blob
+        {
+            get
+            {
+                if (blob) return blob;
+                blob = new Mesh { name = "blob" };
+                blob.vertices = new[] { new Vector3(-0.5f, 0, -0.5f), new Vector3(-0.5f, 0, 0.5f), new Vector3(0.5f, 0, 0.5f), new Vector3(0.5f, 0, -0.5f) };
+                blob.uv = new[] { new Vector2(0, 0), new Vector2(0, 1), new Vector2(1, 1), new Vector2(1, 0) };
+                var c = new Color(0.05f, 0.04f, 0.03f, 0.5f);
+                blob.colors = new[] { c, c, c, c };
+                blob.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+                blob.RecalculateBounds();
+                return blob;
+            }
+        }
+        public static GameObject AddBlob(Transform parent, float sx, float sz)
+        {
+            var g = new GameObject("shadow");
+            g.transform.SetParent(parent, false);
+            g.transform.localPosition = new Vector3(0, 0.08f, 0);
+            g.transform.localScale = new Vector3(sx, 1, sz);
+            g.AddComponent<MeshFilter>().sharedMesh = Blob;
+            var r = g.AddComponent<MeshRenderer>();
+            r.sharedMaterial = ShadowSoft;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            return g;
+        }
+
         public static void Tint(Renderer r, Color col, float heat)
         {
             mpb.Clear();
@@ -83,6 +132,12 @@ namespace SkySentinel
                 return circle;
             }
         }
+
+        static Texture2D disc, ringThin, ringThick;
+        /// <summary>Anti-aliased filled disc (UI circles).</summary>
+        public static Texture2D Disc { get { if (!disc) disc = MakeRadial(128, d => Mathf.Clamp01((1f - d) * 64f)); return disc; } }
+        public static Texture2D RingThin { get { if (!ringThin) ringThin = MakeRadial(128, d => Mathf.Clamp01((1f - d) * 64f) * Mathf.Clamp01((d - 0.94f) * 64f)); return ringThin; } }
+        public static Texture2D RingThick { get { if (!ringThick) ringThick = MakeRadial(128, d => Mathf.Clamp01((1f - d) * 64f) * Mathf.Clamp01((d - 0.86f) * 64f)); return ringThick; } }
 
         public static Texture2D Ring
         {

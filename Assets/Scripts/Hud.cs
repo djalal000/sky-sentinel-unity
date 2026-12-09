@@ -1,357 +1,429 @@
-using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 
 namespace SkySentinel
 {
     /// <summary>
-    /// Touch + mouse controls and the whole HUD / screens (drawn with IMGUI, no UI assets needed).
-    /// Phone: drag anywhere to move the crosshair, hold FIRE with the other thumb.
-    /// PC: mouse aims, hold left button to fire, 1/2/3 weapons, Z zoom, T thermal, B flight mode, R reload, Esc pause.
+    /// All screens and the in-game HUD, laid out like the web version.
+    /// Phone: drag anywhere to aim, hold FIRE. PC: mouse aims, hold left button to fire;
+    /// 1/2/3 weapons, H/G/V abilities, Z zoom, T thermal, B flight mode, R reload, Esc pause.
+    /// This file: input, gameplay HUD. Menus.cs: home, missions, briefing, hangar, upgrades, settings, pause, end.
     /// </summary>
-    public class Hud : MonoBehaviour
+    public partial class Hud : MonoBehaviour
     {
-        class Btn { public Rect r; public string id, label, sub; public bool on; public float fill = -1f; public Color col; }
-        class Track { public string owner; public Vector2 last; }
-
-        readonly List<Btn> buttons = new List<Btn>();
-        readonly Dictionary<int, Track> tracks = new Dictionary<int, Track>();
-        readonly HashSet<int> seen = new HashSet<int>();
-        public Vector2 aimScreen;   // GUI coords
-        public bool firing;
-        float S => Screen.height / 720f;
-        GUIStyle big, mid, small, center, btnStyle;
+        public Vector2 aimScreen;     // GUI pixels
+        bool firing;
         string message; float messageT; Color messageCol = Color.white;
-        float hurtFlash;
+        string banner, bannerSub; float bannerT;
+        int comboShow; float comboT;
+        float hurtFlash, fade;
         const float TouchSensitivity = 1.35f;
-
         Game G => Game.I;
 
         void Start() { aimScreen = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f); }
 
-        public void Message(string m, Color c, float time = 2.6f) { message = m; messageCol = c; messageT = time; }
+        public void Message(string m, Color c, float time = 2.6f) { if (string.IsNullOrEmpty(m)) return; message = m; messageCol = c; messageT = time; }
+        public void Banner(string a, string b) { banner = a; bannerSub = b; bannerT = 3.5f; }
+        public void Combo(int n) { comboShow = n; comboT = 1.6f; }
         public void Hurt() { hurtFlash = 1f; }
+        public static string N0(int v) => v.ToString("N0", CultureInfo.InvariantCulture);
 
-        void Layout()
-        {
-            buttons.Clear();
-            float s = S, W = Screen.width, H = Screen.height;
-            var st = G.state;
-            if (st == GameState.Title)
-            {
-                Add(new Rect(W * 0.5f - 160 * s, H * 0.62f, 320 * s, 84 * s), "play", "START MISSION", "Defend the medic. Survive 3 waves.", new Color(1f, 0.7f, 0.28f));
-                Add(new Rect(W * 0.5f - 160 * s, H * 0.62f + 100 * s, 155 * s, 60 * s), "fly", G.ship.mode == FlyMode.Run ? "FLIGHT: RUN" : "FLIGHT: ORBIT", null, new Color(0.6f, 0.8f, 1f));
-                Add(new Rect(W * 0.5f + 5 * s, H * 0.62f + 100 * s, 155 * s, 60 * s), "sound", Sfx.I.Master > 0 ? "SOUND: ON" : "SOUND: OFF", null, new Color(0.6f, 0.8f, 1f));
-                return;
-            }
-            if (st == GameState.Won || st == GameState.Lost)
-            {
-                Add(new Rect(W * 0.5f - 160 * s, H * 0.6f, 320 * s, 76 * s), "play", "PLAY AGAIN", null, new Color(1f, 0.7f, 0.28f));
-                Add(new Rect(W * 0.5f - 160 * s, H * 0.6f + 92 * s, 320 * s, 60 * s), "menu", "MAIN MENU", null, new Color(0.6f, 0.8f, 1f));
-                return;
-            }
-            if (st == GameState.Paused)
-            {
-                Add(new Rect(W * 0.5f - 160 * s, H * 0.42f, 320 * s, 76 * s), "resume", "RESUME", null, new Color(1f, 0.7f, 0.28f));
-                Add(new Rect(W * 0.5f - 160 * s, H * 0.42f + 92 * s, 320 * s, 60 * s), "menu", "ABORT MISSION", null, new Color(1f, 0.45f, 0.4f));
-                return;
-            }
-            // playing
-            var sh = G.ship;
-            for (int i = 0; i < 3; i++)
-            {
-                var w = sh.weapons[i];
-                var b = Add(new Rect(16 * s, H - (100 + (2 - i) * 86) * s, 190 * s, 76 * s), "w" + i, w.name, null, WeaponColor(i));
-                b.on = sh.current == i;
-                if (i == 2) { b.sub = "x" + sh.missileCount; b.fill = sh.missileCount >= Ship.MissileMax ? 1f : sh.missileRecharge / 10f; }
-                else if (w.Reloading) { b.sub = "RELOADING"; b.fill = 1f - w.reloadT / w.reload; }
-                else { b.sub = w.ammo + "/" + w.mag; b.fill = w.ammo / (float)w.mag; }
-            }
-            Add(new Rect(W - 200 * s, H - 210 * s, 180 * s, 180 * s), "fire", "FIRE", null, new Color(1f, 0.35f, 0.3f)).on = firing;
-            Add(new Rect(W - 330 * s, H - 110 * s, 116 * s, 80 * s), "zoom", "ZOOM", (1 << sh.zoomLevel) + "x", new Color(0.6f, 0.9f, 1f));
-            Add(new Rect(W - 330 * s, H - 200 * s, 116 * s, 80 * s), "therm", "THERMAL", sh.thermal ? "WHT HOT" : "OFF", new Color(0.8f, 1f, 0.8f)).on = sh.thermal;
-            Add(new Rect(W - 330 * s, H - 290 * s, 116 * s, 80 * s), "fly", "FLIGHT", sh.mode == FlyMode.Run ? "RUN" : "ORBIT", new Color(0.6f, 0.8f, 1f));
-            Add(new Rect(W - 200 * s, H - 290 * s, 180 * s, 70 * s), "reload", "RELOAD", null, new Color(0.9f, 0.9f, 0.6f));
-            Add(new Rect(W - 84 * s, 14 * s, 70 * s, 60 * s), "pause", "II", null, Color.white);
-        }
-
-        static Color WeaponColor(int i) => i == 0 ? new Color(0.65f, 1f, 0.55f) : i == 1 ? new Color(1f, 0.75f, 0.3f) : new Color(1f, 0.4f, 0.35f);
-
-        Btn Add(Rect r, string id, string label, string sub, Color c)
-        {
-            var b = new Btn { r = r, id = id, label = label, sub = sub, col = c };
-            buttons.Add(b);
-            return b;
-        }
-
-        Btn HitTest(Vector2 p)
-        {
-            foreach (var b in buttons) if (b.r.Contains(p)) return b;
-            return null;
-        }
-
-        void Press(string id)
-        {
-            var sh = G.ship;
-            switch (id)
-            {
-                case "play": G.StartMission(); break;
-                case "menu": G.ToTitle(); break;
-                case "resume": G.SetPaused(false); break;
-                case "pause": G.SetPaused(true); break;
-                case "w0": sh.Select(0); break;
-                case "w1": sh.Select(1); break;
-                case "w2": sh.Select(2); break;
-                case "zoom": sh.CycleZoom(); break;
-                case "therm": G.SetThermal(!sh.thermal); break;
-                case "fly": G.ToggleFly(); break;
-                case "reload": sh.Reload(); break;
-                case "sound": Sfx.I.Master = Sfx.I.Master > 0 ? 0f : 1f; PlayerPrefs.SetFloat("ss_sound", Sfx.I.Master); break;
-            }
-        }
-
+        // ================================================================ input / aiming
         void Update()
         {
             if (G == null || G.ship == null || G.ship.cam == null) return;
-            Layout();
-            var ptrs = InputHub.Poll();
-            bool desktop = InputHub.HasMouse;
-            Vector2 aimDelta = Vector2.zero;
-            bool fireHeld = false;
-
-            seen.Clear();
-            foreach (var p in ptrs)
-            {
-                seen.Add(p.id);
-                if (!tracks.TryGetValue(p.id, out var tr))
-                {
-                    var b = HitTest(p.pos);
-                    tr = new Track { owner = b != null ? b.id : null, last = p.pos };
-                    tracks[p.id] = tr;
-                    if (b != null && b.id != "fire") Press(b.id);
-                }
-                else if (tr.owner == null && p.id != -1)
-                {
-                    aimDelta += (p.pos - tr.last) * TouchSensitivity;
-                }
-                tr.last = p.pos;
-                if (tr.owner == "fire") fireHeld = true;
-                if (tr.owner == null && p.id == -1) fireHeld = true; // mouse button on the map
-            }
-            var gone = new List<int>();
-            foreach (var k in tracks.Keys) if (!seen.Contains(k)) gone.Add(k);
-            foreach (var k in gone) tracks.Remove(k);
+            Ui.BeginFrame();
+            Ui.PollInput();
+            float dt = Time.unscaledDeltaTime;
+            if (fade > 0) fade -= dt * 3.3f;
+            if (hurtFlash > 0) hurtFlash -= dt * 1.5f;
+            if (messageT > 0) messageT -= dt;
+            if (bannerT > 0) bannerT -= dt;
+            if (comboT > 0) comboT -= dt;
 
             if (InputHub.Down(Key2.Pause))
             {
                 if (G.state == GameState.Playing) G.SetPaused(true);
                 else if (G.state == GameState.Paused) G.SetPaused(false);
+                else if (G.state == GameState.Menu && page != Page.Home) Go(Page.Home);
             }
-            if (G.state != GameState.Playing) { firing = false; return; }
+            if (G.state != GameState.Playing) return;
 
-            if (InputHub.Down(Key2.Gun)) G.ship.Select(0);
-            if (InputHub.Down(Key2.Cannon)) G.ship.Select(1);
-            if (InputHub.Down(Key2.Missile)) G.ship.Select(2);
-            if (InputHub.Down(Key2.Zoom)) G.ship.CycleZoom();
-            if (InputHub.Down(Key2.Thermal)) G.SetThermal(!G.ship.thermal);
+            var sh = G.ship;
+            if (InputHub.Down(Key2.Gun)) sh.Select(0);
+            if (InputHub.Down(Key2.Cannon)) sh.Select(1);
+            if (InputHub.Down(Key2.Missile)) sh.Select(2);
+            if (InputHub.Down(Key2.Zoom)) sh.CycleZoom();
+            if (InputHub.Down(Key2.Thermal)) G.SetThermal(!sh.thermal);
             if (InputHub.Down(Key2.Fly)) G.ToggleFly();
-            if (InputHub.Down(Key2.Reload)) G.ship.Reload();
-            if (InputHub.Down(Key2.Fire)) fireHeld = true;
+            if (InputHub.Down(Key2.Reload)) sh.Reload();
+            if (InputHub.Down(Key2.Med)) Support.I.Use(0);
+            if (InputHub.Down(Key2.Grn)) Support.I.Use(1);
+            if (InputHub.Down(Key2.Drn)) Support.I.Use(2);
 
-            var cam = G.ship.cam;
-            if (desktop)
+            Vector2 delta = Vector2.zero;
+            bool mouseFire = false;
+            foreach (var p in Ui.Ptrs.Values)
             {
-                aimScreen = InputHub.MousePos;
+                if (p.isNew || p.owner != null) continue;
+                if (p.id == -1) mouseFire = true;
+                else delta += (p.pos - p.last) * Ui.S * TouchSensitivity;
             }
+            var cam = sh.cam;
+            if (InputHub.HasMouse) aimScreen = InputHub.MousePos;
             else
             {
-                // stabilized sensor: the crosshair stays locked on its ground point while the ship flies
-                Vector3 sp = cam.WorldToScreenPoint(G.ship.aimWorld);
+                Vector3 sp = cam.WorldToScreenPoint(sh.aimWorld);
                 if (sp.z > 0) aimScreen = new Vector2(sp.x, Screen.height - sp.y);
-                aimScreen += aimDelta * (G.ship.zoomLevel == 0 ? 1f : 0.7f);
+                aimScreen += delta * (sh.zoomLevel == 0 ? 1f : 0.6f);
             }
             aimScreen.x = Mathf.Clamp(aimScreen.x, 0, Screen.width);
             aimScreen.y = Mathf.Clamp(aimScreen.y, 0, Screen.height);
             Ray r = cam.ScreenPointToRay(new Vector3(aimScreen.x, Screen.height - aimScreen.y, 0));
-            if (G.world.Raycast(r, out Vector3 hit, out _)) G.ship.aimWorld = hit;
-
+            if (G.world.Raycast(r, out Vector3 hit, out _)) sh.aimWorld = hit;
             Vector2 edge = new Vector2(aimScreen.x / Screen.width * 2f - 1f, aimScreen.y / Screen.height * 2f - 1f);
-            G.ship.Pan(edge, Time.deltaTime);
+            sh.Pan(edge, Time.deltaTime);
 
-            firing = fireHeld;
-            if (firing) G.ship.TryFire();
-            if (hurtFlash > 0) hurtFlash -= Time.deltaTime * 1.5f;
-            if (messageT > 0) messageT -= Time.deltaTime;
+            if (firing || mouseFire || InputHub.Down(Key2.Fire)) sh.TryFire();
         }
 
-        // ------------------------------------------------------------ drawing
-        void Styles()
-        {
-            if (big != null && big.fontSize == Mathf.RoundToInt(54 * S)) return;
-            float s = S;
-            big = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(54 * s), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-            mid = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(24 * s), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft };
-            small = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(16 * s), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleLeft };
-            center = new GUIStyle(mid) { alignment = TextAnchor.MiddleCenter };
-            btnStyle = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(21 * s), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-        }
-
-        static void Fill(Rect r, Color c) { var o = GUI.color; GUI.color = c; GUI.DrawTexture(r, Mats.White); GUI.color = o; }
-        static void Frame(Rect r, Color c, float t)
-        {
-            Fill(new Rect(r.x, r.y, r.width, t), c); Fill(new Rect(r.x, r.yMax - t, r.width, t), c);
-            Fill(new Rect(r.x, r.y, t, r.height), c); Fill(new Rect(r.xMax - t, r.y, t, r.height), c);
-        }
-        void Text(Rect r, string s, GUIStyle st, Color c)
-        {
-            var o = GUI.color;
-            GUI.color = new Color(0, 0, 0, c.a * 0.75f);
-            GUI.Label(new Rect(r.x + 2, r.y + 2, r.width, r.height), s, st);
-            GUI.color = c;
-            GUI.Label(r, s, st);
-            GUI.color = o;
-        }
-
-        Color HudCol(Color c) => G.ship.thermal ? new Color(0.85f, 1f, 0.85f, c.a) : c;
-
+        // ================================================================ drawing entry
         void OnGUI()
         {
             if (G == null || G.ship == null) return;
-            Styles();
-            float s = S, W = Screen.width, H = Screen.height;
-            var st = G.state;
-
-            if (st == GameState.Playing || st == GameState.Paused)
+            Ui.BeginFrame();
+            bool repaint = Event.current.type == EventType.Repaint;
+            switch (G.state)
             {
-                DrawFriendMarkers();
-                DrawCrosshair();
-                DrawTop();
+                case GameState.Menu: DrawMenu(); break;
+                case GameState.Playing: DrawHud(true); break;
+                case GameState.Paused: DrawHud(false); DrawPause(); break;
+                case GameState.End: DrawHud(false); DrawEnd(); break;
             }
-            if (hurtFlash > 0) Fill(new Rect(0, 0, W, H), new Color(0.8f, 0f, 0f, hurtFlash * 0.25f));
-
-            if (st == GameState.Title)
-            {
-                Fill(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.35f));
-                Text(new Rect(0, H * 0.2f, W, 80 * s), "SKY SENTINEL", big, new Color(1f, 0.72f, 0.3f));
-                Text(new Rect(0, H * 0.2f + 70 * s, W, 40 * s), "AERIAL GUNSHIP SUPPORT", center, new Color(0.85f, 0.9f, 1f));
-                Text(new Rect(0, H * 0.2f + 120 * s, W, 30 * s), "Drag to aim  -  Hold FIRE  -  25MM / 40MM / HELLFIRE", new GUIStyle(center) { fontSize = Mathf.RoundToInt(18 * s) }, new Color(1f, 1f, 1f, 0.85f));
-            }
-            else if (st == GameState.Won || st == GameState.Lost)
-            {
-                Fill(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.55f));
-                bool won = st == GameState.Won;
-                Text(new Rect(0, H * 0.22f, W, 80 * s), won ? "MISSION COMPLETE" : "MISSION FAILED", big, won ? new Color(0.5f, 1f, 0.5f) : new Color(1f, 0.4f, 0.35f));
-                Text(new Rect(0, H * 0.22f + 80 * s, W, 40 * s), won ? "The medic and the wounded are safe." : G.loseReason, center, Color.white);
-                Text(new Rect(0, H * 0.22f + 130 * s, W, 40 * s), "KILLS " + G.kills + "     SCORE " + G.score + (won ? "     " + Stars(G.Stars()) : ""), center, new Color(1f, 0.85f, 0.4f));
-            }
-            else if (st == GameState.Paused)
-            {
-                Fill(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.5f));
-                Text(new Rect(0, H * 0.25f, W, 80 * s), "PAUSED", big, Color.white);
-            }
-
-            foreach (var b in buttons) DrawButton(b);
-
-            if (messageT > 0 && (st == GameState.Playing))
-            {
-                float a = Mathf.Clamp01(messageT * 2f);
-                Text(new Rect(0, H * 0.18f, W, 70 * s), message, new GUIStyle(big) { fontSize = Mathf.RoundToInt(40 * s) }, new Color(messageCol.r, messageCol.g, messageCol.b, a));
-            }
+            if (fade > 0) Ui.FillPx(new Rect(0, 0, Screen.width, Screen.height), new Color(0, 0, 0, Mathf.Clamp01(fade)));
+            if (repaint) Ui.EndFrame();
         }
 
-        static string Stars(int n) => "STARS " + n + "/3";
+        Color Hc(Color c) => G.ship.thermal ? new Color(0.92f, 1f, 0.92f, c.a) : c;
 
-        void DrawButton(Btn b)
+        // ================================================================ gameplay HUD
+        void DrawHud(bool interactive)
         {
-            float s = S;
-            Color c = HudCol(b.col);
-            bool pressed = b.on;
-            Fill(b.r, new Color(0.03f, 0.05f, 0.06f, pressed ? 0.75f : 0.5f));
-            if (pressed) Fill(b.r, new Color(c.r, c.g, c.b, 0.22f));
-            Frame(b.r, new Color(c.r, c.g, c.b, pressed ? 1f : 0.7f), Mathf.Max(2f, 2.5f * s));
-            if (b.fill >= 0f)
+            float W = Ui.W, H = Ui.H;
+            var sh = G.ship;
+            bool touch = !InputHub.HasMouse;
+            if (hurtFlash > 0)
             {
-                var fr = new Rect(b.r.x + 6 * s, b.r.yMax - 12 * s, (b.r.width - 12 * s) * Mathf.Clamp01(b.fill), 6 * s);
-                Fill(new Rect(b.r.x + 6 * s, b.r.yMax - 12 * s, b.r.width - 12 * s, 6 * s), new Color(1, 1, 1, 0.15f));
-                Fill(fr, new Color(c.r, c.g, c.b, 0.9f));
+                Ui.VGradient(0, 0, W, 120, new Color(0.8f, 0, 0, hurtFlash * 0.35f), new Color(0.8f, 0, 0, 0));
+                Ui.VGradient(0, H - 120, W, 120, new Color(0.8f, 0, 0, 0), new Color(0.8f, 0, 0, hurtFlash * 0.35f));
             }
-            if (b.sub == null) Text(b.r, b.label, btnStyle, c);
-            else
+            DrawPops();
+            DrawEdgeArrows();
+            DrawFriendMarkers();
+            DrawCrosshair();
+
+            // ---- top centre: medic health, squad, flight status
+            var vip = G.Vip;
+            float hp = vip != null ? Mathf.Clamp01(vip.hp / vip.maxHp) : 0f;
+            float bx = W * 0.5f - 108, by = 26;
+            Ui.Disc(bx - 26, by + 12, 20, new Color(0.05f, 0.06f, 0.06f, 0.85f));
+            Ui.Icon("heart", bx - 26, by + 12, 34, Hc(hp > 0.4f ? Ui.Green : Ui.Red));
+            Ui.Fill(bx, by, 216, 24, new Color(0.03f, 0.04f, 0.04f, 0.75f));
+            Ui.Frame(bx, by, 216, 24, new Color(1, 1, 1, 0.55f), 1.5f);
+            Color hc = Hc(hp > 0.5f ? new Color(0.25f, 0.85f, 0.35f) : hp > 0.25f ? new Color(1f, 0.75f, 0.2f) : Ui.Red);
+            int segs = 10;
+            for (int i = 0; i < segs; i++)
             {
-                Text(new Rect(b.r.x, b.r.y + 4 * s, b.r.width, b.r.height * 0.5f), b.label, btnStyle, c);
-                Text(new Rect(b.r.x, b.r.y + b.r.height * 0.42f, b.r.width, b.r.height * 0.4f), b.sub, new GUIStyle(btnStyle) { fontSize = Mathf.RoundToInt(16 * s) }, new Color(1, 1, 1, 0.9f));
+                float f = Mathf.Clamp01(hp * segs - i);
+                if (f <= 0) break;
+                Ui.Fill(bx + 3 + i * 21, by + 3, 19 * f, 18, hc);
             }
+            Ui.Text(bx, by, 216, 24, (hp * 100f).ToString("0.0", CultureInfo.InvariantCulture) + "%", 14, Color.white, TextAnchor.MiddleCenter);
+            int alive = G.FriendsAlive(), squad = Mathf.Max(0, G.friends.Count - 1);
+            float sqx = W * 0.5f - 70;
+            for (int i = 0; i < squad; i++) Ui.Fill(sqx + i * 13, by + 33, 8, 8, i < alive - 1 ? Hc(new Color(0.45f, 0.75f, 1f)) : new Color(1, 1, 1, 0.2f));
+            Ui.Text(sqx + squad * 13 + 4, by + 28, 120, 18, Ui.Sp("SQUAD " + Mathf.Max(0, alive - (vip != null && !vip.dead ? 1 : 0)) + "/" + squad), 12, Hc(new Color(0.55f, 0.8f, 1f)));
+            string fl = sh.mode == FlyMode.Run ? (sh.InTurn ? "ATTACK RUN - BANKING" : "ATTACK RUN") : "PYLON ORBIT";
+            int hdg = Mathf.RoundToInt(Mathf.Repeat(sh.Heading, 360f));
+            Ui.Text(0, by + 46, W, 18, Ui.Sp(fl + "  -  ALT " + Mathf.RoundToInt(sh.altitude * 3.28f) + " FT  -  HDG " + hdg.ToString("000")), 11, new Color(1, 1, 1, 0.6f), TextAnchor.MiddleCenter);
+
+            // ---- top left: objective
+            Ui.Text(35, 92, 400, 16, Ui.Sp("OBJECTIVE"), 11, new Color(1, 1, 1, 0.65f));
+            Ui.Text(35, 112, 600, 28, Ui.Sp("PROTECT THE MEDIC AND HIS SQUAD."), 18, Hc(Color.white), TextAnchor.MiddleLeft, Ui.F.Black);
+            Ui.Text(35, 142, 600, 28, Ui.Sp("CLEAR EVERY HOSTILE FROM THE REFUGE."), 18, Hc(Color.white), TextAnchor.MiddleLeft, Ui.F.Black);
+            Ui.Text(35, 176, 400, 18, Ui.Sp("WAVE " + Mathf.Max(1, G.wave + 1) + "/" + G.waves.Count + "  -  HOSTILES: " + G.EnemiesLeft()), 12, new Color(1, 1, 1, 0.7f));
+
+            // ---- top right: toggles, pause, score
+            float tx = W - 382, ty = 70;
+            if (TopBtn(tx, ty, 66, sh.mode == FlyMode.Run ? "FLIGHT\nRUN" : "FLIGHT\nORBIT", true, interactive)) G.ToggleFly();
+            if (TopBtn(tx + 78, ty, 58, sh.thermal ? "IR" : "COLOR", false, interactive)) G.SetThermal(!sh.thermal);
+            if (TopBtn(tx + 148, ty, 58, Sfx.I.MusicOff ? "MUS\nOFF" : "MUS", false, interactive)) { Sfx.I.MusicOff = !Sfx.I.MusicOff; Sfx.I.ApplyMusic(); }
+            if (TopBtn(tx + 218, ty, 58, Sfx.I.Muted ? "SND\nOFF" : "SND", false, interactive)) { Sfx.I.Muted = !Sfx.I.Muted; Sfx.I.ApplySettings(); }
+            Ui.Fill(tx + 288, ty, 54, 54, new Color(0.05f, 0.06f, 0.06f, 0.75f));
+            Ui.Frame(tx + 288, ty, 54, 54, new Color(1, 1, 1, 0.8f), 2f);
+            Ui.Icon("pause", tx + 315, ty + 27, 26, Color.white);
+            if (interactive && Ui.Tap(tx + 288, ty, 54, 54, "pause")) G.SetPaused(true);
+            Ui.Text(W - 200, 136, 160, 16, Ui.Sp("SCORE"), 11, new Color(1, 1, 1, 0.65f), TextAnchor.MiddleRight);
+            Ui.Text(W - 300, 150, 260, 34, N0(G.score), 28, Hc(Color.white), TextAnchor.MiddleRight, Ui.F.Black);
+            if (G.combo > 1) Ui.Text(W - 300, 184, 260, 22, "x" + G.combo + " COMBO", 15, Ui.Amber, TextAnchor.MiddleRight, Ui.F.Black);
+            Ui.Text(W - 400, 345, 360, 26, Ui.Sp("OBJECTIVE: " + Mathf.RoundToInt(G.Objective * 100) + "%"), 18, Hc(Color.white), TextAnchor.MiddleRight);
+
+            // ---- left: zoom box
+            float zx = 42, zy = 372;
+            Ui.Fill(zx, zy, 64, 150, new Color(0.05f, 0.06f, 0.06f, 0.75f));
+            Ui.Frame(zx, zy, 64, 150, new Color(1, 1, 1, 0.75f), 2f);
+            Ui.Text(zx, zy + 8, 64, 28, "X" + (1 << sh.zoomLevel), 19, Color.white, TextAnchor.MiddleCenter, Ui.F.Black);
+            for (int i = 0; i < 3; i++) Ui.Fill(zx + 18, zy + 50 + i * 13, 28, 5, (2 - i) == sh.zoomLevel ? Color.white : new Color(1, 1, 1, 0.3f));
+            Ui.Icon("chev", zx + 32, zy + 96, 18, Color.white);
+            Ui.Icon("bino", zx + 32, zy + 124, 32, Color.white);
+            if (interactive && Ui.Tap(zx, zy, 64, 150, "zoom")) sh.CycleZoom();
+
+            // ---- bottom left: weapons
+            string[] icons = { "gun", "can", "mis" };
+            WDef[] defs = { Prog.Gun, Prog.Can, Prog.Mis };
+            for (int i = 0; i < 3; i++)
+            {
+                float cx = 72 + i * 136, cy = H - 92, rr = 46;
+                bool sel = sh.current == i;
+                Ui.Text(cx - 80, cy - rr - 24, 160, 18, Ui.Sp(defs[i].name.ToUpperInvariant()), 11, new Color(1, 1, 1, 0.85f), TextAnchor.MiddleCenter);
+                Ui.Disc(cx, cy, rr, sel ? Color.white : new Color(0.75f, 0.75f, 0.75f, 0.6f));
+                Ui.Disc(cx, cy, rr - (sel ? 5 : 4), new Color(0.08f, 0.09f, 0.1f, 0.92f));
+                float frac = i == 0 ? (sh.GunReloading ? 1f - sh.reloadT / Prog.Reload : 1f) : i == 1 ? sh.CanReady : (sh.missiles > 0 ? 1f : sh.misT / Prog.MisRecharge);
+                if (frac < 1f) Ui.Arc(cx, cy, rr - 2.5f, frac, Ui.Amber, 2.6f);
+                Ui.Icon(icons[i], cx, cy, 52, sel ? Color.white : new Color(1, 1, 1, 0.75f));
+                string val = i == 0 ? (sh.GunReloading ? "RELOAD" : sh.ammo.ToString()) : i == 1 ? (sh.CanReady >= 1f ? "READY" : Mathf.CeilToInt(sh.canT) + "s") : sh.missiles.ToString();
+                Ui.Text(cx - 80, cy + rr + 4, 160, 30, val, i == 1 || val == "RELOAD" ? 16 : 25, Hc(Color.white), TextAnchor.MiddleCenter, Ui.F.Black);
+                if (interactive && Ui.Tap(cx - rr, cy - rr, rr * 2, rr * 2, "w" + i)) { if (sh.current == i && i == 0) sh.Reload(); else sh.Select(i); }
+            }
+
+            // ---- bottom centre: abilities
+            string[] keys = { "H", "G", "V" };
+            for (int i = 0; i < 3; i++)
+            {
+                float cx = W * 0.5f + (i - 1) * 76, cy = H - 62, rr = 31;
+                bool ready = Support.I.Ready(i);
+                Ui.Text(cx - 40, cy - rr - 22, 80, 16, ready ? Ui.Sp("READY") : Mathf.CeilToInt(Support.I.t[i]) + "s", 11, ready ? Color.white : new Color(1, 1, 1, 0.6f), TextAnchor.MiddleCenter);
+                Ui.Disc(cx, cy, rr, ready ? Color.white : new Color(1, 1, 1, 0.35f));
+                Ui.Disc(cx, cy, rr - 3, new Color(0.08f, 0.09f, 0.1f, 0.92f));
+                if (!ready) Ui.Arc(cx, cy, rr - 1.5f, Support.I.Frac(i), Ui.Amber, 2f);
+                Ui.Icon(Support.Names[i], cx, cy, 36, ready ? Color.white : new Color(1, 1, 1, 0.4f));
+                if (!touch)
+                {
+                    Ui.Fill(cx + rr - 14, cy + rr - 14, 16, 16, Color.white);
+                    Ui.Text(cx + rr - 14, cy + rr - 14, 16, 16, keys[i], 10, Color.black, TextAnchor.MiddleCenter, Ui.F.Black, false);
+                }
+                if (interactive && Ui.Tap(cx - rr, cy - rr, rr * 2, rr * 2, "ab" + i)) Support.I.Use(i);
+            }
+
+            // ---- bottom right: radar, FIRE (touch)
+            DrawRadar(W - 108, H - 112, 74);
+            if (touch)
+            {
+                float fx = W - 112, fy = H - 300, fr = 58;
+                bool held = interactive && Ui.Held(fx - fr, fy - fr, fr * 2, fr * 2, "fire");
+                firing = held;
+                Ui.Disc(fx, fy, fr, held ? new Color(1f, 0.35f, 0.3f, 0.9f) : new Color(1f, 1f, 1f, 0.75f));
+                Ui.Disc(fx, fy, fr - 4, new Color(0.08f, 0.09f, 0.1f, held ? 0.6f : 0.85f));
+                Ui.Text(fx - fr, fy - fr, fr * 2, fr * 2, Ui.Sp("FIRE"), 18, held ? Ui.Red : Color.white, TextAnchor.MiddleCenter, Ui.F.Black);
+            }
+            else firing = false;
+
+            // ---- center banner & messages
+            if (bannerT > 0)
+            {
+                float a = Mathf.Clamp01(bannerT * 2f) * Mathf.Clamp01((3.5f - bannerT) * 4f);
+                Ui.Text(0, 190, W, 44, Ui.Sp(banner), 30, new Color(1, 1, 1, a), TextAnchor.MiddleCenter, Ui.F.Black);
+                Ui.Text(0, 232, W, 24, Ui.Sp(bannerSub), 15, new Color(1, 1, 1, a * 0.85f), TextAnchor.MiddleCenter);
+            }
+            else if (messageT > 0)
+            {
+                float a = Mathf.Clamp01(messageT * 2f);
+                Ui.Text(0, 200, W, 40, Ui.Sp(message), 24, new Color(messageCol.r, messageCol.g, messageCol.b, a), TextAnchor.MiddleCenter, Ui.F.Black);
+            }
+            if (comboT > 0 && comboShow >= 3)
+            {
+                float a = Mathf.Clamp01(comboT * 2f);
+                Ui.Text(0, H * 0.5f + 70, W, 40, "x" + comboShow + " COMBO", 26, new Color(Ui.Amber.r, Ui.Amber.g, Ui.Amber.b, a), TextAnchor.MiddleCenter, Ui.F.Black);
+            }
+            Ui.Text(8, H - 18, 60, 14, "V2", 9, new Color(1, 1, 1, 0.4f), TextAnchor.MiddleLeft, Ui.F.Medium, false);
+        }
+
+        bool TopBtn(float x, float y, float w, string label, bool accent, bool interactive)
+        {
+            Color c = accent ? Ui.Amber : Color.white;
+            Ui.Fill(x, y, w, 54, accent ? new Color(0.35f, 0.22f, 0.05f, 0.75f) : new Color(0.05f, 0.06f, 0.06f, 0.75f));
+            Ui.Frame(x, y, w, 54, new Color(c.r, c.g, c.b, 0.85f), 2f);
+            Ui.Text(x, y, w, 54, label, 11, Color.white, TextAnchor.MiddleCenter, Ui.F.Black);
+            return interactive && Ui.Tap(x, y, w, 54, label);
+        }
+
+        Vector2? ToV(Vector3 world)
+        {
+            Vector3 sp = G.ship.cam.WorldToScreenPoint(world);
+            if (sp.z <= 0) return null;
+            return Ui.ToVirtual(new Vector2(sp.x, Screen.height - sp.y));
         }
 
         void DrawCrosshair()
         {
-            float s = S;
             var sh = G.ship;
-            Color c = HudCol(WeaponColor(sh.current));
-            Vector2 p = aimScreen;
-            float gap = 10 * s, len = 22 * s, th = Mathf.Max(2f, 2.5f * s);
-            Fill(new Rect(p.x - gap - len, p.y - th * 0.5f, len, th), c);
-            Fill(new Rect(p.x + gap, p.y - th * 0.5f, len, th), c);
-            Fill(new Rect(p.x - th * 0.5f, p.y - gap - len, th, len), c);
-            Fill(new Rect(p.x - th * 0.5f, p.y + gap, th, len), c);
-            Fill(new Rect(p.x - 2, p.y - 2, 4, 4), c);
-            // blast radius ring for the cannon and Hellfire, sized in real meters
-            var w = sh.W;
-            if (w.radius > 3f)
+            Vector2 c = Ui.ToVirtual(aimScreen);
+            Color col = Hc(Color.white);
+            float t = 2f;
+            // centre bracket
+            float b = 15, L = 6;
+            foreach (var sx in new[] { -1, 1 }) foreach (var sy in new[] { -1, 1 })
+                {
+                    float x0 = c.x + sx * b, y0 = c.y + sy * b;
+                    Ui.Fill(sx > 0 ? x0 - L : x0, sy > 0 ? y0 - t : y0, L, t, col);
+                    Ui.Fill(sx > 0 ? x0 - t : x0, sy > 0 ? y0 - L : y0, t, L, col);
+                }
+            Ui.Fill(c.x - 1.5f, c.y - 1.5f, 3, 3, col);
+            // long arms with ticks
+            Ui.Fill(c.x - 205, c.y - 1, 150, t, col); Ui.Fill(c.x + 55, c.y - 1, 150, t, col);
+            Ui.Fill(c.x - 1, c.y - 140, t, 110, col); Ui.Fill(c.x - 1, c.y + 30, t, 110, col);
+            foreach (float o in new[] { 55f, 105f, 155f, 205f })
             {
-                float dist = (sh.aimWorld - sh.cam.transform.position).magnitude;
-                float px = w.radius / (dist * Mathf.Tan(sh.cam.fieldOfView * 0.5f * Mathf.Deg2Rad)) * Screen.height * 0.5f;
-                var o = GUI.color; GUI.color = new Color(c.r, c.g, c.b, 0.6f);
-                GUI.DrawTexture(new Rect(p.x - px, p.y - px, px * 2, px * 2), Mats.Ring);
-                GUI.color = o;
+                float h = o == 205f ? 14 : 8;
+                Ui.Fill(c.x - o, c.y - h / 2, t, h, col); Ui.Fill(c.x + o - t, c.y - h / 2, t, h, col);
+            }
+            foreach (float o in new[] { 30f, 90f, 140f })
+            {
+                float w = o == 140f ? 14 : 8;
+                Ui.Fill(c.x - w / 2, c.y - o, w, t, col); Ui.Fill(c.x - w / 2, c.y + o - t, w, t, col);
             }
             float rng = (sh.aimWorld - sh.cam.transform.position).magnitude;
-            Text(new Rect(p.x + 30 * s, p.y + 12 * s, 200 * s, 24 * s), "RNG " + Mathf.RoundToInt(rng) + "m", small, new Color(c.r, c.g, c.b, 0.9f));
-            // corner brackets = sensor frame
-            float W = Screen.width, H = Screen.height, m = 40 * s, L = 50 * s;
-            Color fc = new Color(1, 1, 1, 0.35f);
-            Fill(new Rect(m, m, L, th), fc); Fill(new Rect(m, m, th, L), fc);
-            Fill(new Rect(W - m - L, m, L, th), fc); Fill(new Rect(W - m, m, th, L), fc);
-            Fill(new Rect(m, H - m, L, th), fc); Fill(new Rect(m, H - m - L, th, L), fc);
-            Fill(new Rect(W - m - L, H - m, L, th), fc); Fill(new Rect(W - m, H - m - L, th, L), fc);
+            Ui.Text(c.x + 62, c.y + 6, 120, 22, Mathf.RoundToInt(rng) + " M", 13, col);
+            // blast ring for cannon / missile
+            float radius = sh.current == 1 ? Prog.Can.r * Prog.Blast : sh.current == 2 ? Prog.Mis.r * Prog.Blast : 0f;
+            if (radius > 0)
+            {
+                float px = radius / (rng * Mathf.Tan(sh.cam.fieldOfView * 0.5f * Mathf.Deg2Rad)) * Ui.H * 0.5f;
+                Ui.Tex(Mats.Ring, c.x - px, c.y - px, px * 2, px * 2, new Color(col.r, col.g, col.b, 0.5f));
+            }
+            // compass letters around the crosshair
+            string[] names = { "N", "E", "S", "W" };
+            Vector3[] dirs = { Vector3.forward, Vector3.right, Vector3.back, Vector3.left };
+            var cen = ToV(sh.aimWorld);
+            if (cen.HasValue)
+                for (int i = 0; i < 4; i++)
+                {
+                    var p = ToV(sh.aimWorld + dirs[i] * 20f);
+                    if (!p.HasValue) continue;
+                    Vector2 d = (p.Value - cen.Value);
+                    if (d.sqrMagnitude < 0.01f) continue;
+                    d.Normalize();
+                    Vector2 q = c + d * 230f;
+                    Ui.Text(q.x - 20, q.y - 14, 40, 28, names[i], 18, new Color(col.r, col.g, col.b, 0.85f), TextAnchor.MiddleCenter);
+                }
         }
 
         void DrawFriendMarkers()
         {
-            float s = S;
-            var cam = G.ship.cam;
             foreach (var f in G.friends)
             {
                 if (f == null || f.dead) continue;
-                Vector3 sp = cam.WorldToScreenPoint(f.transform.position + Vector3.up * 3.6f);
-                if (sp.z <= 0) continue;
-                Vector2 g = new Vector2(sp.x, Screen.height - sp.y);
-                Color c = f.vip ? new Color(1f, 0.35f, 0.35f) : new Color(0.4f, 0.75f, 1f);
-                float sz = (f.vip ? 12 : 9) * s;
-                Fill(new Rect(g.x - sz * 0.5f, g.y - sz * 0.5f, sz, sz), new Color(0, 0, 0, 0.5f));
-                Fill(new Rect(g.x - sz * 0.35f, g.y - sz * 0.35f, sz * 0.7f, sz * 0.7f), c);
-                if (f.vip) Text(new Rect(g.x - 40 * s, g.y - 30 * s, 80 * s, 20 * s), "MEDIC", new GUIStyle(small) { alignment = TextAnchor.MiddleCenter }, c);
-                // health tick
-                Fill(new Rect(g.x - 14 * s, g.y + 9 * s, 28 * s, 4 * s), new Color(0, 0, 0, 0.6f));
-                Fill(new Rect(g.x - 14 * s, g.y + 9 * s, 28 * s * f.hp / f.maxHp, 4 * s), c);
+                var p = ToV(f.transform.position + Vector3.up * 4.5f);
+                if (!p.HasValue) continue;
+                Color c = f.vip ? new Color(0.3f, 1f, 0.45f) : new Color(0.45f, 0.75f, 1f);
+                Ui.Icon("pin", p.Value.x, p.Value.y - 6, f.vip ? 22 : 16, Hc(c));
+                if (f.hp < f.maxHp)
+                {
+                    Ui.Fill(p.Value.x - 12, p.Value.y + 6, 24, 3.5f, new Color(0, 0, 0, 0.6f));
+                    Ui.Fill(p.Value.x - 12, p.Value.y + 6, 24 * f.hp / f.maxHp, 3.5f, c);
+                }
             }
         }
 
-        void DrawTop()
+        void DrawPops()
         {
-            float s = S, W = Screen.width;
-            Color c = HudCol(new Color(1f, 0.85f, 0.45f));
-            Text(new Rect(20 * s, 14 * s, 400 * s, 30 * s), "WAVE " + Mathf.Max(1, G.wave) + "/" + Game.Waves + "   ENEMIES " + G.EnemiesLeft(), mid, c);
-            Text(new Rect(20 * s, 46 * s, 400 * s, 26 * s), "KILLS " + G.kills + "   SCORE " + G.score, small, new Color(1, 1, 1, 0.9f));
-            // medic health
-            var vip = G.Vip;
-            float bw = 360 * s; Rect bar = new Rect(W * 0.5f - bw * 0.5f, 18 * s, bw, 16 * s);
-            Fill(bar, new Color(0, 0, 0, 0.55f));
-            float hp = vip != null ? vip.hp / vip.maxHp : 0f;
-            Fill(new Rect(bar.x + 2, bar.y + 2, (bar.width - 4) * hp, bar.height - 4), Color.Lerp(new Color(1f, 0.25f, 0.2f), new Color(0.35f, 1f, 0.45f), hp));
-            Text(new Rect(bar.x, bar.yMax, bw, 24 * s), "MEDIC " + Mathf.CeilToInt(hp * 100) + "%   SQUAD " + G.FriendsAlive() + "/" + G.friends.Count, new GUIStyle(small) { alignment = TextAnchor.MiddleCenter }, Color.white);
-            // flight status
-            string fl = G.ship.mode == FlyMode.Run ? (G.ship.InTurn ? "ATTACK RUN - BANKING" : "ATTACK RUN - INBOUND") : "PYLON ORBIT";
-            Text(new Rect(W - 520 * s, 18 * s, 420 * s, 24 * s), fl + "   ALT " + Mathf.RoundToInt(G.ship.altitude * 3.28f) + "ft", new GUIStyle(small) { alignment = TextAnchor.MiddleRight }, new Color(0.7f, 0.9f, 1f, 0.9f));
+            foreach (var pp in G.pops)
+            {
+                var p = ToV(pp.p);
+                if (!p.HasValue) continue;
+                float a = Mathf.Clamp01(1.4f - pp.t);
+                Ui.Text(p.Value.x - 60, p.Value.y - 12, 120, 24, pp.s, 15, new Color(pp.c.r, pp.c.g, pp.c.b, a), TextAnchor.MiddleCenter, Ui.F.Black);
+            }
+        }
+
+        /// <summary>Red arrows at the screen edge pointing at hostiles outside the view (like the web HUD).</summary>
+        void DrawEdgeArrows()
+        {
+            float W = Ui.W, H = Ui.H; int n = 0;
+            var cam = G.ship.cam;
+            foreach (var e in G.enemies)
+            {
+                if (e == null || e.dead || n > 14) continue;
+                Vector3 sp = cam.WorldToViewportPoint(e.transform.position);
+                if (sp.z > 0 && sp.x > 0 && sp.x < 1 && sp.y > 0 && sp.y < 1) continue;
+                Vector2 d = new Vector2(sp.x - 0.5f, 0.5f - sp.y);
+                if (sp.z < 0) d = -d;
+                if (d.sqrMagnitude < 0.0001f) continue;
+                float k = Mathf.Min(0.46f / Mathf.Abs(d.x + 1e-5f), 0.45f / Mathf.Abs(d.y + 1e-5f));
+                Vector2 q = new Vector2(0.5f + d.x * k, 0.5f + d.y * k);
+                float ang = Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg + 90f;
+                var m = GUI.matrix;
+                Rect pr = Ui.R(q.x * W - 9, q.y * H - 9, 18, 18);
+                GUIUtility.RotateAroundPivot(ang, pr.center);
+                var o = GUI.color; GUI.color = Hc(new Color(1f, 0.25f, 0.2f, 0.95f)); GUI.DrawTexture(pr, Icons.Get("tri")); GUI.color = o;
+                GUI.matrix = m;
+                n++;
+            }
+        }
+
+        void DrawRadar(float cx, float cy, float r)
+        {
+            var sh = G.ship;
+            Ui.Disc(cx, cy, r + 3, new Color(0.75f, 0.95f, 0.75f, 0.55f));
+            Ui.Disc(cx, cy, r, new Color(0.05f, 0.16f, 0.1f, 0.85f));
+            Ui.RingC(cx, cy, r * 0.66f, new Color(0.5f, 0.9f, 0.5f, 0.3f));
+            Ui.RingC(cx, cy, r * 0.33f, new Color(0.5f, 0.9f, 0.5f, 0.3f));
+            Ui.Fill(cx - r, cy - 0.5f, r * 2, 1, new Color(0.5f, 0.9f, 0.5f, 0.25f));
+            Ui.Fill(cx - 0.5f, cy - r, 1, r * 2, new Color(0.5f, 0.9f, 0.5f, 0.25f));
+            // sweep
+            float sw = Time.unscaledTime * 2f;
+            for (int i = 0; i < 18; i++)
+            {
+                float a = sw - i * 0.035f;
+                Ui.Disc(cx + Mathf.Cos(a) * r * (i % 3 == 0 ? 0.5f : 0.8f), cy + Mathf.Sin(a) * r * (i % 3 == 0 ? 0.5f : 0.8f), 1.6f, new Color(0.5f, 1f, 0.5f, 0.35f * (1 - i / 18f)));
+            }
+            Ui.Text(cx - 10, cy - r - 2, 20, 14, "N", 10, new Color(0.7f, 1f, 0.7f, 0.9f), TextAnchor.MiddleCenter);
+            float range = 260f, k = r / range;
+            Vector2 Map(Vector3 w) => new Vector2(cx + w.x * k, cy - w.z * k);
+            // view box
+            Vector2 lp = Map(sh.LookPoint);
+            Ui.Frame(lp.x - 9, lp.y - 7, 18, 14, new Color(1, 1, 1, 0.8f), 1.2f);
+            foreach (var e in G.enemies)
+            {
+                if (e == null || e.dead) continue;
+                Vector2 p = Map(e.transform.position);
+                if ((p - new Vector2(cx, cy)).magnitude > r - 3) continue;
+                Ui.Disc(p.x, p.y, 2.4f, new Color(1f, 0.3f, 0.25f));
+            }
+            foreach (var v in G.vehicles)
+            {
+                if (v == null || v.dead) continue;
+                Vector2 p = Map(v.transform.position);
+                if ((p - new Vector2(cx, cy)).magnitude > r - 3) continue;
+                Ui.Fill(p.x - 3, p.y - 3, 6, 6, new Color(1f, 0.6f, 0.2f));
+            }
+            foreach (var f in G.friends)
+            {
+                if (f == null || f.dead) continue;
+                Vector2 p = Map(f.transform.position);
+                Ui.Disc(p.x, p.y, f.vip ? 3.4f : 2.6f, f.vip ? new Color(0.3f, 1f, 0.45f) : new Color(0.45f, 0.85f, 1f));
+            }
+            // gunship arrow
+            Vector2 gp = Map(sh.transform.position);
+            if ((gp - new Vector2(cx, cy)).magnitude < r)
+            {
+                var m = GUI.matrix;
+                Rect pr = Ui.R(gp.x - 7, gp.y - 7, 14, 14);
+                GUIUtility.RotateAroundPivot(sh.Heading, pr.center);
+                var o = GUI.color; GUI.color = Color.white; GUI.DrawTexture(pr, Icons.Get("plane")); GUI.color = o;
+                GUI.matrix = m;
+            }
+            Ui.Text(cx - 50, cy + r + 6, 100, 16, Ui.Sp("RADAR"), 11, new Color(1, 1, 1, 0.75f), TextAnchor.MiddleCenter);
         }
     }
 }

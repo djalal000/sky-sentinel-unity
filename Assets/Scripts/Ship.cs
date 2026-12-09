@@ -5,55 +5,45 @@ namespace SkySentinel
 {
     public enum FlyMode { Run, Orbit }
 
-    [System.Serializable]
-    public class Weapon
-    {
-        public string id, name;
-        public float interval, reload, dmg, radius, speed, spread, blastScale;
-        public int mag, ammo;
-        public float cool, reloadT;
-        public bool Reloading => reloadT > 0f;
-    }
-
     /// <summary>
     /// The gunship: flies real attack runs (racetrack: pass beside the target, run out, bank around, come back)
-    /// or a classic pylon-turn orbit. Owns the camera, the stabilized sensor aim point and the three weapons.
+    /// or a pylon-turn orbit. Owns the camera, the stabilized sensor aim point and the three weapons,
+    /// whose stats come from the hangar loadout and upgrades (Prog).
     /// </summary>
     public class Ship : MonoBehaviour
     {
         public Camera cam;
         public FlyMode mode = FlyMode.Run;
-        public Weapon[] weapons;
-        public int current;
-        public Weapon W => weapons[current];
+        public int current;          // 0 gun, 1 cannon, 2 missile
 
-        // flight
-        public float altitude = 105f, speed = 27f;
-        const float RunHalf = 110f, RunRadius = 80f, OrbitRadius = 140f;
+        // ---- flight (web: orbit R 150, H 225)
+        public float altitude = 225f;
+        float speed = 30f;
+        const float RunHalf = 150f, RunRadius = 95f, OrbitRadius = 150f, OrbitSpeed = 14f;
         float s, trackYaw, orbitAngle;
         Vector3 pathCenter, shipPos, shipVel;
         float heading, roll, prevHeading;
-        public Vector3 Position => shipPos;
-        public float Roll => roll;
+        public float Heading => heading;
         public bool InTurn { get; private set; }
 
-        // sensor
+        // ---- sensor
         public Vector3 aimWorld;
         Vector3 lookPoint;
         public int zoomLevel;
-        static readonly float[] Fovs = { 34f, 17f, 8.5f };
+        public static readonly float[] Fovs = { 34f, 17f, 8f };
         float fov = 34f, shake;
         public bool thermal;
 
-        // missiles in flight
-        class Missile { public Transform tr; public Vector3 target; public Vector3 vel; public float t; }
-        readonly List<Missile> missiles = new List<Missile>();
+        // ---- weapons state
+        public int ammo; public float reloadT, shotT;      // gun
+        public float canT;                                  // cannon cooldown (0 = ready)
+        public int missiles; public float misT;            // missile stock & recharge
+        public bool GunReloading => reloadT > 0;
+
+        class Missile { public Transform tr; public Vector3 target; public Vector3 vel; public float t; public string kind; }
+        readonly List<Missile> flying = new List<Missile>();
         class Pending { public Vector3 p; public float t; public int w; public bool structure; }
         readonly List<Pending> pending = new List<Pending>();
-        public int missileCount = 3;
-        public const int MissileMax = 3;
-        public float missileRecharge;
-        const float MissileRechargeTime = 10f;
 
         public void Init()
         {
@@ -61,19 +51,19 @@ namespace SkySentinel
             cgo.transform.SetParent(transform, false);
             cam = cgo.AddComponent<Camera>();
             cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0.62f, 0.74f, 0.86f);
-            cam.nearClipPlane = 2f; cam.farClipPlane = 1400f;
+            cam.backgroundColor = new Color(0.78f, 0.66f, 0.48f);
+            cam.nearClipPlane = 5f; cam.farClipPlane = 2200f;
             cam.fieldOfView = fov;
             cgo.AddComponent<AudioListener>();
-
-            weapons = new[]
-            {
-                new Weapon { id = "gun", name = "25MM", interval = 0.085f, mag = 90, reload = 2.4f, dmg = 42f, radius = 1.8f, speed = 950f, spread = 0.9f, blastScale = 0f },
-                new Weapon { id = "can", name = "40MM", interval = 0.85f, mag = 8, reload = 3.2f, dmg = 150f, radius = 6.5f, speed = 650f, spread = 1.0f, blastScale = 1f },
-                new Weapon { id = "mis", name = "HELLFIRE", interval = 1.2f, mag = 1, reload = 0f, dmg = 600f, radius = 13f, speed = 130f, spread = 0f, blastScale = 2.4f },
-            };
-            foreach (var w in weapons) w.ammo = w.mag;
             ResetFlight();
+        }
+
+        public void ResetWeapons()
+        {
+            Prog.ApplyLoadout();
+            ammo = Prog.Mag; reloadT = 0; shotT = 0; canT = 0;
+            missiles = Prog.MisMax; misT = 0;
+            current = 0;
         }
 
         public void ResetFlight()
@@ -82,14 +72,12 @@ namespace SkySentinel
             s = 0; trackYaw = 20f; orbitAngle = 0;
             shipPos = PathPoint(s, out _);
             shipVel = Vector3.zero;
-            missileCount = MissileMax; missileRecharge = 0;
-            foreach (var w in weapons) { w.ammo = w.mag; w.reloadT = 0; w.cool = 0; }
-            foreach (var m in missiles) if (m.tr) Destroy(m.tr.gameObject);
-            missiles.Clear(); pending.Clear();
+            foreach (var m in flying) if (m.tr) Destroy(m.tr.gameObject);
+            flying.Clear(); pending.Clear();
             zoomLevel = 0;
+            ResetWeapons();
         }
 
-        /// <summary>Point on the current flight path (local racetrack or orbit) around pathCenter.</summary>
         Vector3 PathPoint(float sp, out Vector3 tangent)
         {
             Vector3 local;
@@ -127,14 +115,13 @@ namespace SkySentinel
         public void SetMode(FlyMode m)
         {
             if (m == mode) return;
-            // keep continuity: pick the orbit angle / track param closest to where we are
             Vector3 rel = shipPos - pathCenter; rel.y = 0;
             mode = m;
             if (m == FlyMode.Orbit) orbitAngle = Mathf.Atan2(rel.z, rel.x);
             else
             {
                 float best = float.MaxValue, bestS = 0;
-                for (float t = 0; t < 1000; t += 10)
+                for (float t = 0; t < 1300; t += 10)
                 {
                     float d = (PathPoint(t, out _) - shipPos).sqrMagnitude;
                     if (d < best) { best = d; bestS = t; }
@@ -143,14 +130,12 @@ namespace SkySentinel
             }
         }
 
-        public void Fly(float dt)
+        public void Fly(float dt, bool menu)
         {
-            // the track slowly precesses so every run comes in from a new angle
             trackYaw += dt * 2.0f;
-            if (mode == FlyMode.Run) s += speed * dt; else orbitAngle += speed / OrbitRadius * dt;
+            if (mode == FlyMode.Run && !menu) s += speed * dt; else orbitAngle += (menu ? 6f : OrbitSpeed) / OrbitRadius * dt;
             pathCenter = Vector3.Lerp(pathCenter, new Vector3(lookPoint.x, 0, lookPoint.z), dt * 0.25f);
-            Vector3 want = PathPoint(s, out Vector3 tan);
-            // critically damped follow, so mode switches and center shifts stay smooth
+            Vector3 want = menu ? MenuPoint(out Vector3 tan) : PathPoint(s, out tan);
             Vector3 acc = (want - shipPos) * 2.2f - shipVel * 2.6f;
             shipVel += acc * dt;
             shipPos += shipVel * dt;
@@ -161,34 +146,38 @@ namespace SkySentinel
             InTurn = Mathf.Abs(turnRate) > 6f;
             roll = Mathf.Lerp(roll, Mathf.Clamp(-turnRate * 0.9f, -22f, 22f), dt * 1.5f);
 
-            // turbulence
             float tt = Time.time;
-            Vector3 turb = new Vector3(Mathf.PerlinNoise(tt * 0.3f, 1.7f) - 0.5f, Mathf.PerlinNoise(tt * 0.25f, 9.1f) - 0.5f, Mathf.PerlinNoise(tt * 0.3f, 4.2f) - 0.5f) * 1.6f;
+            Vector3 turb = new Vector3(Mathf.PerlinNoise(tt * 0.3f, 1.7f) - 0.5f, Mathf.PerlinNoise(tt * 0.25f, 9.1f) - 0.5f, Mathf.PerlinNoise(tt * 0.3f, 4.2f) - 0.5f) * 2f;
             transform.position = shipPos + turb;
 
             shake = Mathf.MoveTowards(shake, 0, dt * 3f);
             fov = Mathf.Lerp(fov, Fovs[zoomLevel], dt * 6f);
             cam.fieldOfView = fov;
-
-            Vector3 look = lookPoint + Random.insideUnitSphere * shake * 0.8f * (fov / 34f);
+            float sh = Prog.D.shake ? shake : 0f;
+            Vector3 look = lookPoint + Random.insideUnitSphere * sh * 0.8f * (fov / 34f);
             Quaternion rot = Quaternion.LookRotation(look - transform.position, Vector3.up);
-            transform.rotation = rot * Quaternion.Euler(0, 0, roll * 0.35f);
+            transform.rotation = rot * Quaternion.Euler(0, 0, roll * 0.3f);
 
-            // missile stock
-            if (missileCount < MissileMax)
+            if (menu) return;
+            // weapon timers
+            if (shotT > 0) shotT -= dt;
+            if (reloadT > 0) { reloadT -= dt; if (reloadT <= 0) ammo = Prog.Mag; }
+            if (canT > 0) canT -= dt;
+            if (missiles < Prog.MisMax)
             {
-                missileRecharge += dt;
-                if (missileRecharge >= MissileRechargeTime) { missileRecharge = 0; missileCount++; }
-            }
-            foreach (var w in weapons)
-            {
-                if (w.cool > 0) w.cool -= dt;
-                if (w.reloadT > 0) { w.reloadT -= dt; if (w.reloadT <= 0) w.ammo = w.mag; }
+                misT += dt;
+                if (misT >= Prog.MisRecharge) { misT = 0; missiles++; Sfx.I.Play("radio", 0.25f, 1.3f); }
             }
             UpdateProjectiles(dt);
         }
 
-        /// <summary>Moves the camera's look point toward the aim point when the crosshair nears the screen edge.</summary>
+        Vector3 MenuPoint(out Vector3 tangent)
+        {
+            float a = orbitAngle;
+            tangent = new Vector3(-Mathf.Sin(a), 0, Mathf.Cos(a));
+            return new Vector3(Mathf.Cos(a) * 60f, 330f, Mathf.Sin(a) * 60f);
+        }
+
         public void Pan(Vector2 edge, float dt)
         {
             float m = Mathf.Max(Mathf.Abs(edge.x), Mathf.Abs(edge.y));
@@ -196,53 +185,84 @@ namespace SkySentinel
             Vector3 to = aimWorld - lookPoint; to.y = 0;
             lookPoint += to * Mathf.Min(1f, k * dt * 1.2f);
             Vector2 flat = new Vector2(lookPoint.x, lookPoint.z);
-            if (flat.magnitude > 200f) { flat = flat.normalized * 200f; lookPoint = new Vector3(flat.x, 0, flat.y); }
+            if (flat.magnitude > 230f) { flat = flat.normalized * 230f; lookPoint = new Vector3(flat.x, 0, flat.y); }
         }
 
         public void CenterOn(Vector3 p) { lookPoint = new Vector3(p.x, 0, p.z); }
-
+        public Vector3 LookPoint => lookPoint;
         public void AddShake(float a) { shake = Mathf.Max(shake, a); }
 
-        public void Select(int i) { if (i >= 0 && i < weapons.Length && i != current) { current = i; Sfx.I.Play("radio", 0.25f, 1.6f); } }
+        public void Select(int i) { if (i >= 0 && i < 3 && i != current) { current = i; Sfx.I.Play("click", 0.4f, 0.8f); } }
+        public void CycleZoom() { zoomLevel = (zoomLevel + 1) % Fovs.Length; Sfx.I.Play("click", 0.4f, 1.4f); }
+        public void SetZoom(int z) { zoomLevel = Mathf.Clamp(z, 0, Fovs.Length - 1); }
 
         public void Reload()
         {
-            var w = W;
-            if (w.id == "mis" || w.Reloading || w.ammo == w.mag) return;
-            w.reloadT = w.reload;
+            if (current != 0 || GunReloading || ammo == Prog.Mag) return;
+            reloadT = Prog.Reload; Sfx.I.Play("reload", 0.5f);
         }
 
+        public float CanReady => canT <= 0 ? 1f : 1f - canT / Prog.CanReload;
+
+        /// <summary>Called every frame while the trigger is held.</summary>
         public void TryFire()
         {
-            var w = W;
-            if (w.cool > 0 || w.Reloading) return;
-            if (w.id == "mis")
-            {
-                if (missileCount <= 0) return;
-                missileCount--;
-                w.cool = w.interval;
-                LaunchMissile(aimWorld);
-                return;
-            }
-            if (w.ammo <= 0) { Reload(); return; }
-            w.ammo--; w.cool = w.interval;
-            if (w.ammo <= 0) w.reloadT = w.reload;
+            if (current == 0) FireGun();
+            else if (current == 1) FireCannon();
+            else FireMissile();
+        }
 
-            Vector3 muzzle = transform.position + transform.right * 3f - transform.up * 2f;
-            Vector3 target = aimWorld + new Vector3(Random.Range(-1f, 1f), 0, Random.Range(-1f, 1f)) * w.spread;
+        Vector3 Muzzle => transform.position + transform.right * 3f - transform.up * 2f;
+
+        void FireGun()
+        {
+            var w = Prog.Gun;
+            if (GunReloading || shotT > 0) return;
+            if (ammo <= 0) { Reload(); return; }
+            ammo--; shotT = w.rate;
+            if (ammo <= 0) { reloadT = Prog.Reload; Sfx.I.Play("reload", 0.5f); }
+            Game.I.stats.shots++;
+            Vector3 muzzle = Muzzle;
+            float dist = (aimWorld - muzzle).magnitude;
+            Vector2 rnd = Random.insideUnitCircle * w.spread * dist;
+            Vector3 target = aimWorld + new Vector3(rnd.x, 0, rnd.y);
             Ray r = new Ray(muzzle, (target + Vector3.up * 0.2f - muzzle).normalized);
             Vector3 hit = target; bool structure = false;
             if (Game.I.world.Raycast(r, out Vector3 h, out bool st)) { hit = h; structure = st; }
-            float dist = (hit - muzzle).magnitude;
-            pending.Add(new Pending { p = hit, t = dist / w.speed, w = current, structure = structure });
-            Fx.I.Tracer(muzzle, hit, w.speed * 0.6f, w.id == "gun" ? new Color(1f, 0.85f, 0.45f) : new Color(1f, 0.6f, 0.3f));
-            if (w.id == "gun") { Sfx.I.Play("gun", 0.55f, Random.Range(0.95f, 1.05f)); AddShake(0.25f); }
-            else { Sfx.I.Play("cannon", 0.8f); AddShake(0.9f); }
+            pending.Add(new Pending { p = hit, t = (hit - muzzle).magnitude / 900f, w = 0, structure = structure });
+            if (Random.value < 0.5f) Fx.I.Tracer(muzzle, hit, 700f, new Color(1f, 0.85f, 0.45f));
+            Sfx.I.Play("gun", w.id == "gau" ? 0.4f : 0.55f, w.id == "gau" ? 1.25f : w.id == "bush" ? 0.8f : 1f);
+            AddShake(w.id == "bush" ? 0.4f : 0.25f);
         }
 
-        void LaunchMissile(Vector3 target)
+        void FireCannon()
         {
-            var go = new GameObject("Hellfire");
+            var w = Prog.Can;
+            if (canT > 0) return;
+            canT = Prog.CanReload;
+            Vector3 muzzle = Muzzle;
+            for (int i = 0; i < w.n; i++)
+            {
+                float dist = (aimWorld - muzzle).magnitude;
+                Vector2 rnd = Random.insideUnitCircle * 0.003f * dist + (i > 0 ? Random.insideUnitCircle * 3f : Vector2.zero);
+                Vector3 target = aimWorld + new Vector3(rnd.x, 0, rnd.y);
+                Ray r = new Ray(muzzle, (target - muzzle).normalized);
+                Vector3 hit = target; bool structure = false;
+                if (Game.I.world.Raycast(r, out Vector3 h, out bool st)) { hit = h; structure = st; }
+                pending.Add(new Pending { p = hit, t = (hit - muzzle).magnitude / 600f + i * 0.18f, w = 1, structure = structure });
+                Fx.I.Tracer(muzzle, hit, 600f, new Color(1f, 0.6f, 0.3f));
+            }
+            Game.I.stats.shots++;
+            Sfx.I.Play("cannon", w.id == "how" ? 1f : 0.8f, w.id == "how" ? 0.7f : 1f);
+            AddShake(w.id == "how" ? 2f : 0.9f);
+        }
+
+        void FireMissile()
+        {
+            if (missiles <= 0 || shotT > 0) return;
+            missiles--; shotT = 0.6f;
+            Game.I.stats.missiles++;
+            var go = new GameObject("Missile");
             var mb = new MeshBuilder();
             mb.Box(Vector3.zero, new Vector3(0.35f, 0.35f, 2.2f), 0, MeshBuilder.Col(new Color(0.85f, 0.85f, 0.82f), 0.9f), false, null, false);
             mb.Box(new Vector3(0, 0, -0.9f), new Vector3(1.0f, 0.06f, 0.3f), 0, MeshBuilder.Col(new Color(0.5f, 0.5f, 0.5f)), false);
@@ -250,8 +270,7 @@ namespace SkySentinel
             go.AddComponent<MeshRenderer>().sharedMaterial = Mats.Lit;
             Vector3 start = transform.position - transform.up * 3f + transform.right * (Random.value < 0.5f ? -4f : 4f);
             go.transform.position = start;
-            var m = new Missile { tr = go.transform, target = target, vel = (transform.forward * 0.4f - Vector3.up * 0.2f) * 40f, t = 0 };
-            missiles.Add(m);
+            flying.Add(new Missile { tr = go.transform, target = aimWorld, vel = (transform.forward * 0.4f - Vector3.up * 0.2f) * 40f, t = 0, kind = Prog.Mis.kind });
             Sfx.I.Play("missile", 0.9f);
             AddShake(0.6f);
         }
@@ -264,38 +283,59 @@ namespace SkySentinel
                 p.t -= dt;
                 if (p.t > 0) continue;
                 pending.RemoveAt(i);
-                var w = weapons[p.w];
-                if (w.id == "gun")
+                if (p.w == 0)
                 {
+                    var w = Prog.Gun;
                     Fx.I.Impact(p.p, p.structure);
-                    Game.I.Explode(p.p, w.radius, w.dmg, 0f, false);
-                    if (Random.value < 0.35f) Sfx.I.Play(p.structure ? "ricochet" : "impact", 0.35f, 1f, Game.I.DistToView(p.p) * 0.3f);
+                    if (w.splash > 0)
+                    {
+                        Fx.I.Explosion(p.p, 0.35f);
+                        Game.I.Explode(p.p, w.splash * 1.6f * Prog.Blast, 70f, 0f, true, true);
+                    }
+                    else Game.I.Explode(p.p, 1.5f, 48f * w.dmg, 0f, false, true);
+                    if (Random.value < 0.3f) Sfx.I.Play(p.structure ? "ricochet" : "impact", 0.3f, 1f, Game.I.DistToView(p.p) * 0.3f);
                 }
                 else
                 {
-                    Game.I.Explode(p.p, w.radius, w.dmg, w.blastScale, true);
+                    var w = Prog.Can;
+                    Game.I.Explode(p.p, w.r * Prog.Blast, w.pw * 18f, w.pw / 8f, true);
                 }
             }
-            for (int i = missiles.Count - 1; i >= 0; i--)
+            for (int i = flying.Count - 1; i >= 0; i--)
             {
-                var m = missiles[i];
+                var m = flying[i];
                 m.t += dt;
                 Vector3 to = m.target - m.tr.position;
-                float sp = Mathf.Min(150f, 40f + m.t * 160f);
-                Vector3 desired = to.normalized * sp;
-                m.vel = Vector3.Lerp(m.vel, desired, Mathf.Clamp01(dt * (1.5f + m.t * 4f)));
+                float sp = Mathf.Min(170f, 40f + m.t * 170f);
+                m.vel = Vector3.Lerp(m.vel, to.normalized * sp, Mathf.Clamp01(dt * (1.5f + m.t * 4f)));
                 m.tr.position += m.vel * dt;
                 if (m.vel.sqrMagnitude > 0.1f) m.tr.rotation = Quaternion.LookRotation(m.vel);
                 Fx.I.Trail(m.tr.position - m.vel.normalized * 1.2f);
-                if (to.magnitude < sp * dt * 1.5f || m.tr.position.y <= 0.2f || m.t > 8f)
+                bool clusterSplit = m.kind == "cluster" && m.tr.position.y < 45f;
+                if (to.magnitude < sp * dt * 1.5f || m.tr.position.y <= 0.2f || m.t > 9f || clusterSplit)
                 {
-                    Game.I.Explode(m.target, weapons[2].radius, weapons[2].dmg, weapons[2].blastScale, true);
+                    var w = Prog.Mis;
+                    float r = w.r * Prog.Blast;
+                    if (m.kind == "cluster")
+                    {
+                        Game.I.Explode(m.target, r * 0.6f, w.pw * 14f, 1.2f, true);
+                        for (int k = 0; k < 8; k++)
+                        {
+                            float a = k * Mathf.PI / 4f + Random.Range(-0.2f, 0.2f);
+                            Vector3 bp = m.target + new Vector3(Mathf.Cos(a), 0, Mathf.Sin(a)) * Random.Range(r * 0.6f, r * 1.4f);
+                            Game.I.Later(0.15f + k * 0.07f, () => Game.I.Explode(bp, r * 0.55f, w.pw * 12f, 0.9f, true));
+                        }
+                    }
+                    else if (m.kind == "thermo")
+                    {
+                        Game.I.Explode(m.target, r, w.pw * 25f, 3.6f, true);
+                        Game.I.AddFires(m.target, r * 0.7f, 6);
+                    }
+                    else Game.I.Explode(m.target, r, w.pw * 25f, 2.4f, true);
                     Destroy(m.tr.gameObject);
-                    missiles.RemoveAt(i);
+                    flying.RemoveAt(i);
                 }
             }
         }
-
-        public void CycleZoom() { zoomLevel = (zoomLevel + 1) % Fovs.Length; Sfx.I.Play("radio", 0.2f, 2f); }
     }
 }

@@ -164,6 +164,11 @@ namespace SkySentinel
             Emit(fire, p, Vector3.zero, 0.9f, 0.08f, Color.white);
         }
 
+        public void Dust(Vector3 p)
+        {
+            Emit(dust, p + Vector3.up * 0.3f, Random.insideUnitSphere * 0.8f + Vector3.up * 0.6f, Random.Range(1.2f, 2.2f), Random.Range(1.0f, 1.8f), Color.white);
+        }
+
         public void Fire(Vector3 p, float size)
         {
             Emit(fire, p + Random.insideUnitSphere * size * 0.4f, Vector3.up * 2.5f, size, Random.Range(0.4f, 0.8f), Color.white);

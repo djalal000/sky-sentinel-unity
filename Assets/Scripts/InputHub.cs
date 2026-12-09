@@ -6,7 +6,7 @@ using UnityEngine.InputSystem;
 
 namespace SkySentinel
 {
-    public enum Key2 { Gun, Cannon, Missile, Zoom, Thermal, Fly, Pause, Reload, Fire }
+    public enum Key2 { Gun, Cannon, Missile, Zoom, Thermal, Fly, Pause, Reload, Fire, Med, Grn, Drn }
 
     /// <summary>
     /// Works with either input backend (old Input Manager or the new Input System package).
@@ -90,6 +90,9 @@ namespace SkySentinel
                 case Key2.Pause: return kb.escapeKey.wasPressedThisFrame || kb.pKey.wasPressedThisFrame;
                 case Key2.Reload: return kb.rKey.wasPressedThisFrame;
                 case Key2.Fire: return kb.spaceKey.isPressed;
+                case Key2.Med: return kb.hKey.wasPressedThisFrame;
+                case Key2.Grn: return kb.gKey.wasPressedThisFrame;
+                case Key2.Drn: return kb.vKey.wasPressedThisFrame;
             }
             return false;
 #else
@@ -104,6 +107,9 @@ namespace SkySentinel
                 case Key2.Pause: return Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.P);
                 case Key2.Reload: return Input.GetKeyDown(KeyCode.R);
                 case Key2.Fire: return Input.GetKey(KeyCode.Space);
+                case Key2.Med: return Input.GetKeyDown(KeyCode.H);
+                case Key2.Grn: return Input.GetKeyDown(KeyCode.G);
+                case Key2.Drn: return Input.GetKeyDown(KeyCode.V);
             }
             return false;
 #endif

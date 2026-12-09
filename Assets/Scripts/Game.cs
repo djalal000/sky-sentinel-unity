@@ -3,11 +3,11 @@ using UnityEngine;
 
 namespace SkySentinel
 {
-    public enum GameState { Title, Playing, Paused, Won, Lost }
+    public enum GameState { Menu, Playing, Paused, End }
 
     /// <summary>
-    /// Creates everything at startup (no scene setup needed) and runs the mission:
-    /// waves of enemies attack the compound; the gunship must keep the medic alive.
+    /// Creates everything at startup (no scene setup needed) and runs the missions:
+    /// 6 levels with the same wave plans as the web version (men, motorcycles, technicals, Humvees).
     /// </summary>
     public class Game : MonoBehaviour
     {
@@ -15,18 +15,27 @@ namespace SkySentinel
         public World world;
         public Ship ship;
         public Hud hud;
-        public GameState state = GameState.Title;
+        public Birds birds;
+        public GameState state = GameState.Menu;
         public readonly List<Unit> friends = new List<Unit>();
         public readonly List<Unit> enemies = new List<Unit>();
+        public readonly List<Vehicle> vehicles = new List<Vehicle>();
 
-        public const int Waves = 3;
-        static readonly int[] WaveSize = { 8, 12, 16 };
-        static readonly int[] WaveRpg = { 1, 2, 4 };
-        public int wave, kills, score;
-        int toSpawn, rpgToSpawn;
-        float spawnT, nextWaveT, missionTime;
-        int friendlyFireHits;
-        public string loseReason = "";
+        // mission
+        public int level = 1;
+        public List<WavePlan> waves = new List<WavePlan>();
+        public int wave = -1;
+        public int kills, total, score, combo, bestCombo;
+        float comboT;
+        public string waveFrom = "";
+        public class Stats { public int shots, hits, missiles; public float time; }
+        public Stats stats = new Stats();
+        float nextWaveT;
+        class Spawn { public float t; public string kind; public Vector3 dir; public int routeIdx; }
+        readonly List<Spawn> queue = new List<Spawn>();
+
+        // end screen data
+        public bool won; public int endStars, endReward;
 
         class Barrel { public Transform tr; public bool alive = true; public float fuse = -1f; }
         readonly List<Barrel> barrels = new List<Barrel>();
@@ -34,6 +43,10 @@ namespace SkySentinel
         readonly List<Rocket> rockets = new List<Rocket>();
         class Burn { public Vector3 p; public float t, size; }
         readonly List<Burn> burns = new List<Burn>();
+        class Timed { public float t; public System.Action a; }
+        readonly List<Timed> timers = new List<Timed>();
+        public class PopText { public Vector3 p; public string s; public Color c; public float t; }
+        public readonly List<PopText> pops = new List<PopText>();
 
         public Unit Vip => friends.Count > 0 ? friends[0] : null;
 
@@ -43,6 +56,7 @@ namespace SkySentinel
             Application.targetFrameRate = 60;
             QualitySettings.vSyncCount = 0;
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
+            Prog.Load();
 
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Linear;
@@ -54,13 +68,16 @@ namespace SkySentinel
             world.Build();
             gameObject.AddComponent<Fx>();
             gameObject.AddComponent<Sfx>();
-            Sfx.I.Master = PlayerPrefs.GetFloat("ss_sound", 1f);
+            gameObject.AddComponent<Support>();
+            Sfx.I.ApplySettings();
             ship = new GameObject("Gunship").AddComponent<Ship>();
             ship.Init();
-            ship.SetMode(PlayerPrefs.GetInt("ss_fly", 0) == 1 ? FlyMode.Orbit : FlyMode.Run);
+            ship.SetMode(Prog.D.orbit ? FlyMode.Orbit : FlyMode.Run);
             hud = gameObject.AddComponent<Hud>();
+            birds = new GameObject("Birds").AddComponent<Birds>();
+            birds.Init(world.PerchSpots);
             foreach (var p in world.BarrelSpots) SpawnBarrel(p);
-            SetThermal(false);
+            SetThermal(Prog.D.thermal);
             Sfx.I.SetMusic(1f);
         }
 
@@ -79,64 +96,74 @@ namespace SkySentinel
         public void SetThermal(bool on)
         {
             ship.thermal = on;
-            Shader.SetGlobalVector("_SS_SunDir", new Vector4(0.45f, 0.8f, 0.35f, 0));
-            Shader.SetGlobalVector("_SS_SunCol", new Vector4(0.78f, 0.74f, 0.66f, 1));
-            Shader.SetGlobalVector("_SS_Amb", new Vector4(0.56f, 0.6f, 0.68f, 1));
+            Prog.D.thermal = on;
+            Vector3 sd = World.SunDir;
+            Shader.SetGlobalVector("_SS_SunDir", new Vector4(sd.x, sd.y, sd.z, 0));
+            Shader.SetGlobalVector("_SS_SunCol", new Vector4(0.80f, 0.74f, 0.62f, 1));
+            Shader.SetGlobalVector("_SS_Amb", new Vector4(0.62f, 0.62f, 0.64f, 1));
             Shader.SetGlobalFloat("_SS_Thermal", on ? 1f : 0f);
-            Shader.SetGlobalVector("_SS_ThermTint", new Vector4(0.92f, 1f, 0.92f, 1));
-            Color sky = new Color(0.62f, 0.74f, 0.86f);
-            RenderSettings.fogColor = on ? new Color(0.12f, 0.13f, 0.12f) : sky;
-            RenderSettings.fogStartDistance = on ? 200f : 380f;
-            RenderSettings.fogEndDistance = on ? 900f : 1200f;
-            if (ship.cam) ship.cam.backgroundColor = on ? new Color(0.1f, 0.11f, 0.1f) : sky;
+            Shader.SetGlobalVector("_SS_ThermTint", new Vector4(0.95f, 0.97f, 0.95f, 1));
+            Color sky = new Color(0.80f, 0.70f, 0.53f);
+            RenderSettings.fogColor = on ? new Color(0.16f, 0.17f, 0.16f) : sky;
+            RenderSettings.fogStartDistance = on ? 300f : 520f;
+            RenderSettings.fogEndDistance = on ? 1200f : 1700f;
+            if (ship.cam) ship.cam.backgroundColor = RenderSettings.fogColor;
         }
 
         public void ToggleFly()
         {
             var m = ship.mode == FlyMode.Run ? FlyMode.Orbit : FlyMode.Run;
             ship.SetMode(m);
-            PlayerPrefs.SetInt("ss_fly", m == FlyMode.Orbit ? 1 : 0);
-            if (state == GameState.Playing) hud.Message(m == FlyMode.Run ? "ATTACK RUNS" : "ORBIT", new Color(0.6f, 0.85f, 1f), 1.4f);
+            Prog.D.orbit = m == FlyMode.Orbit; Prog.Save();
+            if (state == GameState.Playing) hud.Message(m == FlyMode.Run ? "ATTACK RUNS" : "PYLON ORBIT", new Color(0.6f, 0.85f, 1f), 1.4f);
             Sfx.I.Play("radio", 0.4f);
         }
 
-        void ClearUnits()
+        void ClearActors()
         {
             foreach (var u in friends) if (u) Destroy(u.gameObject);
             foreach (var u in enemies) if (u) Destroy(u.gameObject);
-            friends.Clear(); enemies.Clear();
+            foreach (var v in vehicles) if (v) Destroy(v.gameObject);
+            friends.Clear(); enemies.Clear(); vehicles.Clear();
             foreach (var r in rockets) if (r.tr) Destroy(r.tr.gameObject);
-            rockets.Clear(); burns.Clear();
+            rockets.Clear(); burns.Clear(); timers.Clear(); pops.Clear(); queue.Clear();
             foreach (var b in barrels) if (b.tr) Destroy(b.tr.gameObject);
             barrels.Clear();
             foreach (var p in world.BarrelSpots) SpawnBarrel(p);
+            Support.I.ResetAll();
         }
 
-        public void StartMission()
+        public void StartMission(int L)
         {
-            Time.timeScale = 1f;
-            ClearUnits();
+            Time.timeScale = 1f; AudioListener.pause = false;
+            ClearActors();
+            level = L;
+            waves = Prog.Plan(L);
+            total = 0; foreach (var w in waves) total += Prog.WaveCount(w);
             for (int i = 0; i < world.FriendSpots.Count; i++)
             {
                 var u = Unit.Create(Team.Friend, world.FriendSpots[i], i == 0);
                 u.inCover = true;
-                u.transform.rotation = Quaternion.LookRotation(new Vector3(world.FriendSpots[i].x, 0, world.FriendSpots[i].z + 0.01f).normalized);
+                Vector3 f = new Vector3(world.FriendSpots[i].x, 0, world.FriendSpots[i].z + 0.01f).normalized;
+                u.transform.rotation = Quaternion.LookRotation(f);
                 friends.Add(u);
             }
             ship.ResetFlight();
             ship.CenterOn(world.Compound);
-            wave = 0; kills = 0; score = 0; friendlyFireHits = 0; missionTime = 0;
+            wave = -1; nextWaveT = 2.5f;
+            kills = 0; score = 0; combo = 0; bestCombo = 0; comboT = 0;
+            stats = new Stats();
             state = GameState.Playing;
             Sfx.I.SetMusic(0.55f);
-            NextWave();
         }
 
-        public void ToTitle()
+        public void ToMenu()
         {
-            Time.timeScale = 1f;
-            ClearUnits();
-            state = GameState.Title;
+            Time.timeScale = 1f; AudioListener.pause = false;
+            ClearActors();
+            state = GameState.Menu;
             ship.CenterOn(world.Compound);
+            ship.SetZoom(0);
             Sfx.I.SetMusic(1f);
         }
 
@@ -148,42 +175,46 @@ namespace SkySentinel
 
         void OnApplicationPause(bool paused) { if (paused) SetPaused(true); }
 
-        void NextWave()
+        static string DirName(Vector3 d)
+        {
+            float a = Mathf.Atan2(d.x, d.z) * Mathf.Rad2Deg;
+            string[] n = { "NORTH", "NORTH-EAST", "EAST", "SOUTH-EAST", "SOUTH", "SOUTH-WEST", "WEST", "NORTH-WEST" };
+            return n[Mathf.RoundToInt(Mathf.Repeat(a, 360f) / 45f) % 8];
+        }
+
+        void StartWave()
         {
             wave++;
-            toSpawn = WaveSize[wave - 1];
-            rpgToSpawn = WaveRpg[wave - 1];
-            spawnT = 2.5f;
-            hud.Message("WAVE " + wave + " INCOMING", new Color(1f, 0.55f, 0.35f));
+            var w = waves[wave];
+            float baseA = Random.Range(0f, 360f);
+            var dirs = new List<Vector3>();
+            for (int i = 0; i < w.dirs; i++)
+            {
+                float a = (baseA + i * (360f / Mathf.Max(1, w.dirs)) + Random.Range(-20f, 20f)) * Mathf.Deg2Rad;
+                dirs.Add(new Vector3(Mathf.Sin(a), 0, Mathf.Cos(a)));
+            }
+            float t = 1.5f;
+            int men = w.men;
+            int group = 0;
+            while (men > 0)
+            {
+                int n = Mathf.Min(men, Random.Range(3, 6));
+                for (int k = 0; k < n; k++) queue.Add(new Spawn { t = t + k * 0.4f, kind = "man", dir = dirs[group % dirs.Count] });
+                men -= n; group++; t += Random.Range(4f, 7f);
+            }
+            for (int i = 0; i < w.bikes; i++) queue.Add(new Spawn { t = 3f + i * 3.5f, kind = "bike", routeIdx = Random.Range(0, world.Routes.Count) });
+            for (int i = 0; i < w.trucks; i++) queue.Add(new Spawn { t = 5f + i * 9f, kind = "truck", routeIdx = Random.Range(0, world.Routes.Count) });
+            for (int i = 0; i < w.apc; i++) queue.Add(new Spawn { t = 8f + i * 10f, kind = "apc", routeIdx = Random.Range(0, world.Routes.Count) });
+            waveFrom = "FROM " + DirName(dirs[0]) + (dirs.Count > 1 ? " AND " + DirName(dirs[1]) : "");
+            hud.Banner("WAVE " + (wave + 1) + "/" + waves.Count + ": HOSTILES INCOMING", waveFrom);
             Sfx.I.Play("alarm", 0.5f);
         }
 
-        void SpawnGroup()
+        public Vector3 AttackSpot(Vector3 dir, bool rpg)
         {
-            int n = Mathf.Min(toSpawn, Random.Range(3, 6));
-            float ang = Random.Range(0f, Mathf.PI * 2f);
-            Vector3 dir = new Vector3(Mathf.Cos(ang), 0, Mathf.Sin(ang));
-            Vector3 c = dir * Random.Range(215f, 250f);
-            for (int i = 0; i < n; i++)
-            {
-                Vector3 p = c + new Vector3(Random.Range(-8f, 8f), 0, Random.Range(-8f, 8f));
-                if (world.InsideBuilding(p)) p += dir * 6f;
-                bool rpg = rpgToSpawn > 0 && (i == 0 || Random.value < 0.3f);
-                if (rpg) rpgToSpawn--;
-                var u = Unit.Create(Team.Enemy, p, false, rpg);
-                u.transform.rotation = Quaternion.LookRotation(-dir);
-                u.SetDestination(PickAttackSpot(dir, rpg));
-                enemies.Add(u);
-                toSpawn--;
-            }
-            Sfx.I.Play("radio", 0.3f, 0.8f);
-        }
-
-        Vector3 PickAttackSpot(Vector3 dir, bool rpg)
-        {
+            dir.y = 0; if (dir.sqrMagnitude < 0.01f) dir = Vector3.forward; dir.Normalize();
             float r = rpg ? Random.Range(55f, 70f) : Random.Range(32f, 60f);
             Vector3 want = dir * r + Vector3.Cross(Vector3.up, dir) * Random.Range(-25f, 25f);
-            // prefer a cover spot near that position (behind houses / rocks)
             Vector3 best = want; float bd = 18f * 18f;
             foreach (var cs in world.CoverSpots)
             {
@@ -193,50 +224,82 @@ namespace SkySentinel
             return best;
         }
 
+        void DoSpawn(Spawn s)
+        {
+            if (s.kind == "man")
+            {
+                Vector3 p = s.dir * Random.Range(230f, 260f) + Vector3.Cross(Vector3.up, s.dir) * Random.Range(-12f, 12f);
+                if (world.InsideBuilding(p)) p += s.dir * 8f;
+                bool rpg = Random.value < 0.15f + level * 0.03f;
+                var u = Unit.Create(Team.Enemy, p, false, rpg);
+                u.transform.rotation = Quaternion.LookRotation(-s.dir);
+                u.SetDestination(AttackSpot(s.dir, rpg));
+                enemies.Add(u);
+            }
+            else
+            {
+                var route = world.Routes[s.routeIdx];
+                Vector3 jit = Vector3.Cross(Vector3.up, (route[1] - route[0]).normalized) * Random.Range(-1f, 1f);
+                vehicles.Add(Vehicle.Create(s.kind, route, jit));
+                if (s.kind != "bike") hud.Message(s.kind == "apc" ? "ARMOR ON THE ROAD" : "TECHNICAL INBOUND", new Color(1f, 0.6f, 0.35f), 2f);
+            }
+        }
+
         // ------------------------------------------------------------ loop
         void Update()
         {
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
-            ship.Fly(dt);
-            Sfx.I.SetEngine(state == GameState.Playing ? 1f : 0.6f);
+            bool menu = state == GameState.Menu;
+            ship.Fly(dt, menu);
+            Sfx.I.SetEngine(state == GameState.Playing ? 1f : 0.5f);
 
             for (int i = 0; i < friends.Count; i++) if (friends[i]) friends[i].Tick(dt);
             for (int i = 0; i < enemies.Count; i++) if (enemies[i]) enemies[i].Tick(dt);
+            for (int i = 0; i < vehicles.Count; i++) if (vehicles[i]) vehicles[i].Tick(dt);
             UpdateRockets(dt);
             UpdateBarrels(dt);
             UpdateBurns(dt);
+            for (int i = timers.Count - 1; i >= 0; i--)
+            {
+                timers[i].t -= dt;
+                if (timers[i].t <= 0) { var a = timers[i].a; timers.RemoveAt(i); a(); }
+            }
+            for (int i = pops.Count - 1; i >= 0; i--) { pops[i].t += dt; pops[i].p += Vector3.up * dt * 6f; if (pops[i].t > 1.4f) pops.RemoveAt(i); }
 
             if (state != GameState.Playing) return;
-            missionTime += dt;
+            stats.time += dt;
+            if (comboT > 0) { comboT -= dt; if (comboT <= 0) combo = 0; }
 
-            if (toSpawn > 0)
+            for (int i = queue.Count - 1; i >= 0; i--)
             {
-                spawnT -= dt;
-                if (spawnT <= 0) { SpawnGroup(); spawnT = Random.Range(6f, 9f); }
+                queue[i].t -= dt;
+                if (queue[i].t <= 0) { var s = queue[i]; queue.RemoveAt(i); DoSpawn(s); }
             }
-            else if (EnemiesLeft() == 0)
+            if (queue.Count == 0 && EnemiesLeft() == 0)
             {
-                if (nextWaveT <= 0) nextWaveT = 4f;
                 nextWaveT -= dt;
-                if (nextWaveT <= 0.01f)
+                if (nextWaveT <= 0)
                 {
-                    nextWaveT = 0;
-                    if (wave >= Waves) Win();
-                    else NextWave();
+                    if (wave + 1 >= waves.Count) { EndGame(true); return; }
+                    if (wave >= 0) hud.Message("WAVE " + (wave + 1) + " CLEARED", new Color(0.5f, 1f, 0.5f), 2f);
+                    StartWave();
+                    nextWaveT = 4f;
                 }
-                else if (nextWaveT > 3.95f && wave < Waves) hud.Message("WAVE " + wave + " CLEARED", new Color(0.5f, 1f, 0.5f), 2.5f);
             }
-
-            // tidy up bodies far in the past (keeps draw calls low)
             for (int i = enemies.Count - 1; i >= 0; i--)
                 if (enemies[i] && enemies[i].dead && enemies[i].deadT > 45f) { Destroy(enemies[i].gameObject); enemies.RemoveAt(i); }
         }
 
+        public void Later(float t, System.Action a) => timers.Add(new Timed { t = t, a = a });
+        public void Pop(Vector3 p, string s, Color c) => pops.Add(new PopText { p = p + Vector3.up * 4f, s = s, c = c });
+
         public int EnemiesLeft()
         {
-            int n = toSpawn;
-            foreach (var e in enemies) if (e && !e.dead) n++;
+            int n = 0;
+            foreach (var s in queue) n += s.kind == "man" ? 1 : s.kind == "bike" ? 1 : s.kind == "truck" ? 5 : 1;
+            foreach (var e in enemies) if (e && !e.dead && !e.noCount) n++;
+            foreach (var v in vehicles) if (v && !v.dead) { if (v.kind != "bike") n++; n += v.PendingTroops; }
             return n;
         }
 
@@ -247,40 +310,30 @@ namespace SkySentinel
             return n;
         }
 
+        public float Objective => total > 0 ? Mathf.Clamp01(kills / (float)total) : 0f;
+
         public float DistToView(Vector3 p)
         {
             Vector3 d = p - ship.aimWorld; d.y = 0;
             return d.magnitude;
         }
 
-        public int Stars()
-        {
-            int st = 1;
-            if (FriendsAlive() == friends.Count) st++;
-            if (friendlyFireHits == 0 && Vip != null && Vip.hp > Vip.maxHp * 0.5f) st++;
-            return st;
-        }
-
-        void Win()
-        {
-            state = GameState.Won;
-            score += FriendsAlive() * 500 + Stars() * 1000;
-            Sfx.I.Play("victory", 0.9f);
-            Sfx.I.SetMusic(0.3f);
-        }
-
-        void Lose(string why)
+        void EndGame(bool win)
         {
             if (state != GameState.Playing) return;
-            loseReason = why;
-            state = GameState.Lost;
-            Sfx.I.Play("failure", 0.9f);
-            Sfx.I.SetMusic(0.3f);
+            won = win;
+            float hp = Vip != null ? Vip.hp / Vip.maxHp * 100f : 0f;
+            endStars = win ? (hp > 75 ? 3 : hp > 40 ? 2 : 1) : 0;
+            endReward = Prog.Reward(win, endStars, level, score);
+            state = GameState.End;
+            Sfx.I.Play(win ? "victory" : "failure", 0.9f);
+            Sfx.I.SetMusic(0.15f);
+            Later(win ? 3.2f : 4.2f, () => { if (state == GameState.End) Sfx.I.SetMusic(0.6f); });
         }
 
         // ------------------------------------------------------------ combat
         /// <summary>Damage everything in radius. scale > 0 also makes a visible/audible explosion.</summary>
-        public void Explode(Vector3 p, float radius, float dmg, float scale, bool explosive)
+        public void Explode(Vector3 p, float radius, float dmg, float scale, bool explosive, bool bullet = false)
         {
             if (scale > 0f)
             {
@@ -290,21 +343,24 @@ namespace SkySentinel
                 ship.AddShake(scale * 1.4f / (1f + dist / 80f));
                 if (scale >= 1.8f) burns.Add(new Burn { p = p, t = 14f, size = 3.5f });
                 else if (Random.value < 0.4f) burns.Add(new Burn { p = p, t = 6f, size = 1.8f });
+                if (birds) birds.Scare(p, 30f + scale * 30f);
             }
-            bool hitFriend = false;
+            else if (birds && Random.value < 0.1f) birds.Scare(p, 15f);
+            bool hitFriend = false, hitEnemy = false;
             DamageList(friends, p, radius, dmg, explosive, ref hitFriend);
-            bool dummy = false;
-            DamageList(enemies, p, radius, dmg, explosive, ref dummy);
-            if (hitFriend && state == GameState.Playing)
+            DamageList(enemies, p, radius, dmg, explosive, ref hitEnemy);
+            foreach (var v in vehicles)
             {
-                friendlyFireHits++;
-                hud.Message("FRIENDLY FIRE!", new Color(1f, 0.3f, 0.3f), 1.6f);
+                if (!v || v.dead) continue;
+                float d = (v.transform.position + Vector3.up - p).magnitude;
+                float vr = radius + (v.kind == "bike" ? 1f : 2.5f);
+                if (d < vr) { v.Damage(dmg * (explosive ? Mathf.Pow(1f - d / vr, 0.5f) : 1f), p, explosive); hitEnemy = true; }
             }
-            // nearby enemies scatter
+            if (bullet && hitEnemy) stats.hits++;
+            if (hitFriend && state == GameState.Playing) hud.Message("FRIENDLY FIRE!", new Color(1f, 0.3f, 0.3f), 1.6f);
             float scare = Mathf.Max(radius * 2.5f, 10f);
             foreach (var e in enemies)
                 if (e && !e.dead && (e.transform.position - p).sqrMagnitude < scare * scare && Random.value < 0.7f) e.Panic(p);
-            // barrels
             foreach (var b in barrels)
             {
                 if (!b.alive || b.fuse >= 0) continue;
@@ -321,12 +377,22 @@ namespace SkySentinel
                 if (u == null || u.dead) continue;
                 Vector3 d = u.transform.position + Vector3.up * 0.8f - p;
                 float dist = d.magnitude;
-                if (dist > radius) continue;
-                float k = explosive ? Mathf.Pow(1f - dist / radius, 0.6f) : 1f - dist / radius * 0.5f;
+                float r = radius + (u.mounted || u.riding ? 0.8f : 0f);
+                if (dist > r) continue;
+                float k = explosive ? Mathf.Pow(1f - dist / r, 0.6f) : 1f - dist / r * 0.5f;
                 float amount = dmg * k;
-                if (u.team == Team.Friend) amount *= 0.6f; // armor / cover
+                if (u.team == Team.Friend) amount *= 0.6f;
                 u.Damage(amount, p, explosive);
                 any = true;
+            }
+        }
+
+        public void AddFires(Vector3 c, float r, int n)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                Vector2 o = Random.insideUnitCircle * r;
+                burns.Add(new Burn { p = c + new Vector3(o.x, 0, o.y), t = Random.Range(10f, 18f), size = Random.Range(2f, 3.5f) });
             }
         }
 
@@ -393,6 +459,28 @@ namespace SkySentinel
             }
         }
 
+        // ------------------------------------------------------------ events
+        void AddKill(Vector3 p, int basePts)
+        {
+            kills++;
+            combo = comboT > 0 ? combo + 1 : 1;
+            comboT = 2.5f;
+            bestCombo = Mathf.Max(bestCombo, combo);
+            int pts = basePts * combo;
+            score += pts;
+            Pop(p, "+" + pts, combo > 1 ? Ui.Amber : Color.white);
+            if (combo >= 3 && combo % 1 == 0) hud.Combo(combo);
+        }
+
+        public void OnPhantomKill() { if (state == GameState.Playing) { kills++; score += 100; } }
+
+        public void OnVehicleDestroyed(Vehicle v)
+        {
+            if (state != GameState.Playing) return;
+            if (v.kind != "bike") AddKill(v.transform.position, v.kind == "apc" ? 500 : 300);
+            hud.Message(v.kind == "apc" ? "ARMOR DESTROYED" : v.kind == "truck" ? "TECHNICAL DESTROYED" : "", Ui.Amber, 1.5f);
+        }
+
         public void OnUnitHurt(Unit u)
         {
             if (u.team == Team.Friend && u.vip) { hud.Hurt(); if (Random.value < 0.3f) Sfx.I.Play("hurt", 0.4f); }
@@ -402,14 +490,12 @@ namespace SkySentinel
         {
             if (u.team == Team.Enemy)
             {
-                kills++;
-                score += u.rpg ? 150 : 100;
+                if (state == GameState.Playing && !u.noCount) AddKill(u.transform.position, u.rpg ? 150 : 100);
                 return;
             }
             Sfx.I.Play("hurt", 0.7f, 0.8f);
-            if (u.vip) { Lose("The medic was killed."); return; }
+            if (u.vip) { EndGame(false); return; }
             if (state == GameState.Playing) hud.Message("MAN DOWN", new Color(1f, 0.4f, 0.35f), 2f);
-            if (FriendsAlive() == 0) Lose("The squad was wiped out.");
         }
     }
 }
