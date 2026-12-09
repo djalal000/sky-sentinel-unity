@@ -9,6 +9,9 @@ namespace SkySentinel
     /// </summary>
     public class Vehicle : MonoBehaviour
     {
+        float wob = -1f;
+        float Wob => wob >= 0 ? wob : (wob = Random.value * 10f);
+
         public string kind;          // "truck", "apc", "bike"
         public float hp, maxHp;
         public bool dead, arrived;
@@ -137,7 +140,7 @@ namespace SkySentinel
                     float sp = speed * Mathf.Clamp01(d / 12f + 0.25f);
                     transform.position += to / d * sp * dt;
                     transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(to), dt * 3f);
-                    if (kind == "bike") transform.rotation *= Quaternion.Euler(0, 0, Mathf.Sin(Time.time * 2f + GetInstanceID()) * 4f);
+                    if (kind == "bike") transform.rotation *= Quaternion.Euler(0, 0, Mathf.Sin(Time.time * 2f + Wob) * 4f);
                     if (Random.value < dt * 3f) Fx.I.Dust(transform.position - transform.forward * 2f);
                 }
             }
